@@ -75,6 +75,7 @@
   import {computed, ref} from "vue";
   
   import { applyTheme, getApiKey, saveDailyTotal, todayIso } from '~/utils/helper'
+  import { backfillDailyTotals } from '~/utils/history-backfill-utils'
   import ApiKeyNotice from '~/components/ApiKeyNotice.vue'
   import SampleDataBanner from '~/components/SampleDataBanner.vue'
   import SupportWidget from '~/components/SupportWidget.vue'
@@ -238,8 +239,10 @@ onMounted( async() => {
   // getApiKey re-checks a rejected key once its cooldown passes, so an open dashboard heals without a reload.
   authInterval = setInterval(getApiKey, MINUTE * 2);
 
-  //daily total
-  saveDailyTotal();
+  //daily total, then estimated closes for the days the dashboard was not opened
+  saveDailyTotal()
+    .then(() => backfillDailyTotals())
+    .catch((err) => { /* the chart keeps its real snapshots */ console.error('backfillDailyTotals error:', err); });
 });
 
 onUnmounted(() => {
