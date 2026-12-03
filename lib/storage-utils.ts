@@ -16,7 +16,8 @@ const arrayKeys = ['local:MAIN_LIST', 'local:LIST_DATA', 'local:ALERTS', 'local:
 const privateKeys = ['local:api_key', 'local:api_auth_failed', 'local:api_auth_failed_at', 'local:api_auth_fail_count',
   'local:flatexProbedToken', 'local:flatexProbedTokenHash', 'local:flatexProbedAccount', 'local:flatexProbeFailedAt', 'local:flatexUserSync',
   'local:VERSION_CHECK', 'local:api_rate_limit', 'local:UPDATE_SNOOZE', 'local:VERSION_CHECK_FAIL', 'local:UPDATE_READY', 'local:REOPEN_DASHBOARD', 'local:ACCOUNT_SNOOZE', 'local:FLATEX_SYNC_LOCK',
-  'local:ALERT_EVENTS', 'local:LANG', 'local:PRICES_UPDATED_AT', 'local:HISTORY_BACKFILL_AT', 'local:HISTORY_BACKFILL_COVERED'];
+  'local:ALERT_EVENTS', 'local:LANG', 'local:PRICES_UPDATED_AT', 'local:HISTORY_BACKFILL_AT', 'local:HISTORY_BACKFILL_COVERED',
+  'local:MARKET_HOLIDAYS'];
 const privateSettings = ['telegram_bot_token', 'telegram_channel_id'];
 // Display preferences: exported like portfolio data, but a demo wipe or a backup that lacks them keeps this device's copy.
 const keptPreferences = ['local:COLUMN_LABELS'];

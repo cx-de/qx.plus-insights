@@ -1,5 +1,7 @@
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { storage } from '#imports';
 import { calculateFutureTotalValue, isFeedBlocked, daysUntilMarketOpen, marketOpenDayName, fetchedThisClosedPeriod, apiKey, apiAuthFailed } from '@/utils/helper';
+import { isMarketHoliday, loadMarketHolidays } from '@/utils/market-holidays-utils';
 
 const eur = { currency: 'EUR', underlying_currency: 'EUR', ratio: '1' };
 
@@ -211,8 +213,62 @@ describe('marketOpenDayName', () => {
   it('names today, tomorrow and Monday', () => {
     expect(marketOpenDayName(0, 'en')).toBe('today');
     expect(marketOpenDayName(1, 'de')).toBe('morgen');
-    expect(marketOpenDayName(2, 'en')).toBe('Monday');
-    expect(marketOpenDayName(3, 'de')).toBe('Montag');
+    // Saturday and Friday night Berlin
+    expect(marketOpenDayName(2, 'en', new Date('2026-09-26T10:00:00Z'))).toBe('Monday');
+    expect(marketOpenDayName(3, 'de', new Date('2026-09-25T21:00:00Z'))).toBe('Montag');
+  });
+});
+
+describe('market holidays', () => {
+  const at = (iso: string) => new Date(iso);
+  const holidays = (dates: string[]) => storage.setItem('local:MARKET_HOLIDAYS', { dates, checked_at: Date.parse('2026-12-01T09:00:00Z') });
+
+  beforeEach(async () => {
+    await holidays(['2026-12-24', '2026-12-25', '2026-12-31', '2027-01-01', '2027-03-26', '2027-03-29']);
+    await loadMarketHolidays();
+  });
+
+  afterEach(async () => {
+    await holidays([]);
+    await loadMarketHolidays();
+  });
+
+  it('reads a Date as its Berlin day', () => {
+    // 23:30 UTC on the 23rd is already the 24th in Berlin (CET)
+    expect(isMarketHoliday(at('2026-12-23T23:30:00Z'))).toBe(true);
+    expect(isMarketHoliday(at('2026-12-23T22:30:00Z'))).toBe(false);
+  });
+
+  it('treats a weekday holiday as closed all day', () => {
+    // Thursday 24.12.2026 12:00 Berlin: opens Monday 28.12
+    expect(daysUntilMarketOpen(at('2026-12-24T11:00:00Z'))).toBe(4);
+    // Wednesday 23.12 22:30 Berlin: the next open skips the holiday weekend too
+    expect(daysUntilMarketOpen(at('2026-12-23T21:30:00Z'))).toBe(5);
+    // Monday 28.12 10:00 Berlin: trading again
+    expect(daysUntilMarketOpen(at('2026-12-28T09:00:00Z'))).toBe(-1);
+  });
+
+  it('fetches once for the whole Christmas closure', () => {
+    // Fetched Wednesday 23.12 22:30 Berlin: the holiday and the weekend reuse it
+    expect(fetchedThisClosedPeriod('2026-12-23T21:30:00Z', at('2026-12-24T11:00:00Z'))).toBe(true);
+    expect(fetchedThisClosedPeriod('2026-12-23T21:30:00Z', at('2026-12-27T15:00:00Z'))).toBe(true);
+    // Monday 08:00 Berlin: open again
+    expect(fetchedThisClosedPeriod('2026-12-23T21:30:00Z', at('2026-12-28T07:00:00Z'))).toBe(false);
+  });
+
+  it('keeps one period over the year change', () => {
+    // Wednesday 30.12 23:00 Berlin through Sunday 03.01: opens Monday 04.01.2027
+    expect(daysUntilMarketOpen(at('2026-12-30T22:00:00Z'))).toBe(5);
+    expect(fetchedThisClosedPeriod('2026-12-30T22:00:00Z', at('2027-01-02T12:00:00Z'))).toBe(true);
+  });
+
+  it('names Tuesday after Easter', () => {
+    // Good Friday 26.03.2027 12:00 Berlin (CET): Easter Monday is closed too, the clocks change on Sunday
+    const goodFriday = at('2027-03-26T11:00:00Z');
+    expect(daysUntilMarketOpen(goodFriday)).toBe(4);
+    expect(marketOpenDayName(4, 'en', goodFriday)).toBe('Tuesday');
+    expect(marketOpenDayName(4, 'de', goodFriday)).toBe('Dienstag');
+    expect(fetchedThisClosedPeriod('2027-03-26T11:00:00Z', at('2027-03-29T15:00:00Z'))).toBe(true);
   });
 });
 

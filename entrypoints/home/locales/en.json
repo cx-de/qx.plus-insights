@@ -59,6 +59,7 @@
     "number_of_brokers": "Number of Brokers",
     "no_key_live_prices_need_subscription": "Live prices need a QX+ subscription.",
     "market_closed": "Market closed.",
+    "market_holiday": "Market holiday.",
     "market_closed_last_prices": "Prices show the last available values. Live prices resume {when} at {time} (Berlin time).",
     "market_opens_on_day": "on {day}",
     "market_closed_prices_current": "Market closed. Prices are already the latest close.",

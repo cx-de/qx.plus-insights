@@ -15,6 +15,7 @@ import {
   getComparableUnderlyingPrice,
   fetchApiUsage
 } from './helper';
+import { refreshMarketHolidays } from './market-holidays-utils';
 
 // Global state for price data management
 export const globalPriceState = {
@@ -279,6 +280,8 @@ const feedFxRates = async (currencies:string[], signal:AbortSignal) => {
 
 export const getPriceData = async (forceUpdate = false) => {
   if (isFeedBlocked()) return;
+  // The one choke point: every flow fetches prices first, and isStale below needs today's holiday.
+  await refreshMarketHolidays();
   
   const controller = new AbortController();
   globalPriceState.controllers.push(controller);

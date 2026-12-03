@@ -60,6 +60,7 @@
   "number_of_brokers": "Anzahl der Broker",
   "no_key_live_prices_need_subscription": "Live-Kurse benötigen ein QX+ Abo.",
   "market_closed": "Markt geschlossen.",
+  "market_holiday": "Börsenfeiertag.",
   "market_closed_last_prices": "Angezeigt werden die letzten verfügbaren Kurse. Live-Kurse wieder {when} um {time} Uhr (Berliner Zeit).",
   "market_opens_on_day": "am {day}",
   "market_closed_prices_current": "Markt geschlossen. Die Kurse sind bereits die letzten Schlusskurse.",

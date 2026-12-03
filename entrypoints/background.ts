@@ -1,5 +1,6 @@
 import { versionAfterUpdate, versionApplyUpdate, versionOnConnect, versionReopenDashboard, versionRetryUpdate } from '~/utils/version-utils';
 import { ALERT_ALARM, alertEnsureAlarm, alertPriceTick, alertsNewlyPending, runAlertCheck } from '~/utils/alert-utils';
+import { loadMarketHolidays } from '~/utils/market-holidays-utils';
 
 // Focuses an open dashboard back on Home, where the connected summary and alert dialog live.
 async function openDashboard() {
@@ -47,6 +48,8 @@ export default defineBackground(() => {
   // A deferred update installs once the last tab using the extension closes.
   browser.tabs.onRemoved.addListener(() => { versionRetryUpdate(); });
   versionReopenDashboard();
+  // The alert tick skips closed-market rows, so it needs the holiday list a dashboard may have fetched.
+  loadMarketHolidays().catch((err) => { /* weekends and nights still count as closed */ console.error('loadMarketHolidays error:', err); });
 
   const action = browser.action || browser.browserAction;
   if (action && action.onClicked) {

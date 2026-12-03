@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { storage } from '#imports';
 import {useI18n} from "vue-i18n";
 import { API_BASE_URL, PORTAL_URL } from './constants';
+import { isMarketHoliday } from './market-holidays-utils';
 
 export const apiBaseUrl = API_BASE_URL;
 export const portalUrl = PORTAL_URL;
@@ -860,24 +861,35 @@ const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 export const MARKET_OPEN_HOUR = 8;
 export const MARKET_CLOSE_HOUR = 22;
 
-// -1 while trading, else days until the next 08:00 Berlin open (0 = later today).
+const berlinDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' });
+
+// Calendar math on the Berlin date string, so a DST switch never slips a day.
+const shiftBerlinDay = (isoDay:string, days:number) => {
+  const [y, m, d] = isoDay.split('-').map(Number) as [number, number, number];
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+const isTradingDay = (weekday:number, isoDay:string) => weekday < 5 && !isMarketHoliday(isoDay);
+
+// -1 while trading, else days until the next 08:00 Berlin open (0 = later today); weekends and listed holidays are closed.
 export function daysUntilMarketOpen(now = new Date()) {
   const parts = berlinClock.formatToParts(now);
   const day = DAY_NAMES.indexOf(parts.find(p => p.type === 'weekday')?.value || '');
   const hour = Number(parts.find(p => p.type === 'hour')?.value);
-  if (day < 5 && hour >= MARKET_OPEN_HOUR && hour < MARKET_CLOSE_HOUR) return -1;
-  if (day < 5 && hour < MARKET_OPEN_HOUR) return 0;
-  return day >= 4 ? 7 - day : 1;
+  const today = berlinDate.format(now);
+  if (isTradingDay(day, today) && hour >= MARKET_OPEN_HOUR && hour < MARKET_CLOSE_HOUR) return -1;
+  if (isTradingDay(day, today) && hour < MARKET_OPEN_HOUR) return 0;
+  // Bounded so a broken holiday list can never loop forever.
+  for (let days = 1; days < 15; days++) {
+    if (isTradingDay((day + days) % 7, shiftBerlinDay(today, days))) return days;
+  }
+  return 1;
 }
-
-const berlinDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 // Berlin date of the next open, '' while trading; equal values mean the same closed period.
 function nextMarketOpenDay(now:Date) {
   const days = daysUntilMarketOpen(now);
   if (days < 0) return '';
-  const [y, m, d] = berlinDate.format(now).split('-').map(Number) as [number, number, number];
-  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+  return shiftBerlinDay(berlinDate.format(now), days);
 }
 
 // Off-hours the feed repeats the last close, so a fetch already made in this closed period would only burn quota.
@@ -888,10 +900,11 @@ export function fetchedThisClosedPeriod(stampedAt:any, now = new Date()) {
   return period !== '' && nextMarketOpenDay(new Date(at)) === period;
 }
 
-// "today", "tomorrow" or the weekday; 2+ days is always a weekend, so it is Monday (date math slipped a day at the DST switch).
-export function marketOpenDayName(days:number, locale:string) {
+// "today", "tomorrow" or the weekday of the open; not always Monday, since a holiday can follow the weekend.
+export function marketOpenDayName(days:number, locale:string, now = new Date()) {
   if (days < 2) return new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day');
-  return new Date(Date.UTC(2026, 0, 5, 12)).toLocaleDateString(locale, { weekday: 'long', timeZone: 'UTC' });
+  // Noon UTC of the Berlin date names the right weekday in every time zone.
+  return new Date(`${shiftBerlinDay(berlinDate.format(now), days)}T12:00:00Z`).toLocaleDateString(locale, { weekday: 'long', timeZone: 'UTC' });
 }
 
 // The feed serves prices around the clock, so only a missing or rejected key blocks it.

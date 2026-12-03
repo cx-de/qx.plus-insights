@@ -13,10 +13,12 @@ const row = (extra: any = {}) => ({
   isin: 'DE000X', wkn: 'X', stock_name: 'Product X', ...extra,
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   fakeBrowser.reset();
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(NOW);
+  // Checked today already, so the mocked fetch sees feed calls only.
+  await storage.setItem('local:MARKET_HOLIDAYS', { dates: [], checked_at: NOW });
   apiKey.value = 'secret';
   apiAuthFailed.value = false;
   apiRateLimit.value = null;

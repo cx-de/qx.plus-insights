@@ -263,10 +263,11 @@ const serviceWindow = computed(() => {
 // Same market clock as the closed-market banner, so Settings never says "Live" on a Saturday.
 const serviceStatus = computed(() => {
   if (!usage.value) return null;
-  const days = daysUntilMarketOpen(new Date(now.value));
+  const at = new Date(now.value);
+  const days = daysUntilMarketOpen(at);
   const hh = (h: number) => `${String(h).padStart(2, '0')}:00`;
   if (days < 0) return { open: true, label: t('settings_page.usage_live_until', { time: hh(MARKET_CLOSE_HOUR) }) };
-  return { open: false, label: t('settings_page.usage_closed_until', { time: `${marketOpenDayName(days, locale.value)} ${hh(MARKET_OPEN_HOUR)}` }) };
+  return { open: false, label: t('settings_page.usage_closed_until', { time: `${marketOpenDayName(days, locale.value, at)} ${hh(MARKET_OPEN_HOUR)}` }) };
 });
 
 // Settings passes the saved key, so this fires on mount, after a passing test, and after a save — not per keystroke.

@@ -55,7 +55,7 @@
       <Clock class="h-3.5 w-3.5" aria-hidden="true" />
     </span>
     <span class="text-muted-foreground">
-      <span class="font-medium text-foreground">{{ $t('market_closed') }}</span>
+      <span class="font-medium text-foreground">{{ $t(isHoliday ? 'market_holiday' : 'market_closed') }}</span>
       {{ $t('market_closed_last_prices', { when: marketOpensWhen, time: `${String(MARKET_OPEN_HOUR).padStart(2, '0')}:00` }) }}
     </span>
   </div>
@@ -67,15 +67,17 @@ import { useNow } from '@vueuse/core';
 import { useI18n } from 'vue-i18n';
 import { Button } from '@/components/ui/button';
 import { apiKey, apiAuthFailed, apiKeyLoaded, apiRateLimit, apiRateLimitSecondsLeft, apiRateLimitResumeTime, daysUntilMarketOpen, marketOpenDayName, MARKET_OPEN_HOUR } from '~/utils/helper'
+import { isMarketHoliday } from '~/utils/market-holidays-utils';
 import { PRICING_URL } from '~/utils/constants';
 
 const { t, locale } = useI18n();
 // useNow ticks it, so the notice appears at 22:00 and goes at 08:00 without a page change.
 const now = useNow({ interval: 60_000 });
 const marketOpensIn = computed(() => daysUntilMarketOpen(now.value));
+const isHoliday = computed(() => isMarketHoliday(now.value));
 const marketOpensWhen = computed(() => {
   const days = marketOpensIn.value;
-  const day = marketOpenDayName(days, locale.value);
+  const day = marketOpenDayName(days, locale.value, now.value);
   return days < 2 ? day : t('market_opens_on_day', { day });
 });
 
