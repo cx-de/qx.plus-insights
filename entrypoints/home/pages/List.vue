@@ -855,6 +855,9 @@
                               <template v-if="TOTAL_COLUMNS.includes(header.id)">
                                 {{  numberToGerman(filteredTotal[header.id]) }}
                               </template>
+                              <template v-else-if="header.id === 'sideways_return_pa'">
+                                <span :title="$t('sideways_total_hint')">{{ numberToGerman(filteredTotal[header.id]) }} %</span>
+                              </template>
                               <template v-else-if="WEIGHTED_COLUMNS.includes(header.id)">
                                 <span :title="$t('weighted_avg_hint')">Ø {{ numberToGerman(filteredTotal[header.id]) }} %</span>
                               </template>
@@ -876,6 +879,9 @@
                               <!-- one v-if chain: separate v-ifs let the trailing v-else add a stray &nbsp; to every cell -->
                               <template v-if="TOTAL_COLUMNS.includes(header.id)">
                                 {{  numberToGerman(listTotal[header.id]) }}
+                              </template>
+                              <template v-else-if="header.id === 'sideways_return_pa'">
+                                <span :title="$t('sideways_total_hint')">{{ numberToGerman(listTotal[header.id]) }} %</span>
                               </template>
                               <template v-else-if="WEIGHTED_COLUMNS.includes(header.id)">
                                 <span :title="$t('weighted_avg_hint')">Ø {{ numberToGerman(listTotal[header.id]) }} %</span>

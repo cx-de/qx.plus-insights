@@ -220,6 +220,7 @@
     "no_date": "No date",
     "no_issuer": "No issuer",
     "weighted_avg_hint": "Average weighted by position size, derivatives only",
+    "sideways_total_hint": "Return p.a. of all derivatives with a valuation date as one position: total value at payout over total value today, term weighted by capital",
     "peer_switch_total_hint": "Extra proceeds if all suggested peer switches are executed (before fees)",
     "peer_members": "Peer Members",
     "peer_switch_hint": "Switch: sell {own} at bid {bid}, buy {peer} at ask {ask}: {gain} per piece, {total} € total (before fees), as of {time}",

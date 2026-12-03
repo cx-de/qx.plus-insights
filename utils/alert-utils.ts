@@ -3,7 +3,7 @@ import en from '~/entrypoints/home/locales/en.json';
 import de from '~/entrypoints/home/locales/de.json';
 import { escapeHtml, germanToNumer, getApiKey, isApiRateLimited, isCashRow, isDerivativeType, isFeedBlocked, numberToGerman, sendTelegramMessage, unitPriceToGerman } from './helper';
 import { accountKeyOf, accountPositionKey } from './account-utils';
-import { refreshPricesHeadless } from './price-data-utils';
+import { PAYOUT_LAG_DAYS, refreshPricesHeadless } from './price-data-utils';
 import { languageGet } from './language-utils';
 
 export const TOTAL_COLUMNS = [
@@ -56,17 +56,16 @@ export function sumTotals(rows:any) {
     ? ((totals.total_value / totals.total_entry_value) - 1) * 100 : 0;
 
   // Weighted by total_value, not position_percentage: that one is portfolio-wide and wrong under a filter
-  let weightSum = 0, distSum = 0, sidewaysSum = 0;
+  let weightSum = 0, distSum = 0;
   for (const row of rows) {
     if (!isDerivativeType(row.type) || row.stock_name === 'Cash') continue;
     const weight = parseFloat(row.total_value);
     if (!(weight > 0)) continue;
     weightSum += weight;
     distSum += (parseFloat(row.distance_to_the_cap) || 0) * weight;
-    sidewaysSum += (parseFloat(row.sideways_return_pa) || 0) * weight;
   }
   totals.distance_to_the_cap = weightSum ? distSum / weightSum : 0;
-  totals.sideways_return_pa = weightSum ? sidewaysSum / weightSum : 0;
+  totals.sideways_return_pa = sidewaysReturnPaTotal(rows);
 
   // Same formula as the per-row badge in PeerProductsCard
   totals.peer_members = rows.reduce((sum:number, row:any) =>
@@ -76,6 +75,33 @@ export function sumTotals(rows:any) {
     totals[key] = parseFloat(totals[key]).toFixed(2);
   }
   return totals;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+// All rows as one compounded position: averaging per-row p.a. overstates short tenors and understates hedges
+export function sidewaysReturnPaTotal(rows:any[], now:Date = new Date()) {
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  let sumValue = 0, sumFuture = 0, sumValueYears = 0;
+  for (const row of rows ?? []) {
+    if (!row?.valuation_date || !isDerivativeType(row.type) || row.stock_name === 'Cash') continue;
+    const value = parseFloat(row.total_value);
+    const future = parseFloat(row.future_total_value);
+    if (!(value > 0) || !(future >= 0)) continue;
+    // A 0 future value is only a loss once the row shows it; before that the underlying quote is missing
+    if (future === 0 && !(parseFloat(row.sideways_return_pa) < 0)) continue;
+    // Same day count as the column in price-data-utils.ts (round: DST makes local midnights 23 or 25 h apart)
+    const daysUntilPayout = Math.round(
+      (new Date(row.valuation_date).setHours(0, 0, 0, 0) - today) / MS_PER_DAY
+    ) + PAYOUT_LAG_DAYS;
+    if (!(daysUntilPayout > 0)) continue;
+    sumValue += value;
+    sumFuture += future;
+    sumValueYears += value * daysUntilPayout / 365;
+  }
+  if (!(sumValue > 0) || !(sumValueYears > 0)) return 0;
+  const years = sumValueYears / sumValue;
+  return (Math.pow(sumFuture / sumValue, 1 / years) - 1) * 100;
 }
 
 export function computeGroupTotals(items:any, totalAll:any) {

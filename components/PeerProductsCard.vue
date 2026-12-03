@@ -80,6 +80,7 @@ import {
 
 import { sortableHeader } from '~/utils/table-utils';
 import { getPeerPrices } from '~/utils/price-data-utils';
+import { withProductDetails } from '~/utils/peer-switch-utils';
 
 import { computed, h, ref } from 'vue'
 import { useNow } from '@vueuse/core'
@@ -320,8 +321,7 @@ const getPeerProductData = async () => {
     //so peers missing from /price still appear (enriched from /products where possible).
     products.value = allPeerMembers.map((wkn:any) => {
       const existing = products.value.find(p => p.wkn === wkn) ?? { wkn };
-      const productData = peerProducts.value.find(peerItem => peerItem.wkn === wkn);
-      return productData ? { ...existing, ...productData } : existing;
+      return withProductDetails(existing, peerProducts.value.find(peerItem => peerItem.wkn === wkn));
     });
 
   } catch (err) {

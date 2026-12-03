@@ -69,7 +69,7 @@ export const mainListSetField = async (key:string, field:string, value:any) => {
   await storage.setItem('local:MAIN_LIST', deepCloneReactiveData(fresh));
 };
 
-const PAYOUT_LAG_DAYS = 7;
+export const PAYOUT_LAG_DAYS = 7;
 const UNDERLYING_PAYOUT_TYPES = ['put', 'call', 'discountPut', 'discountCall'];
 
 // Read each call: a cached copy kept a changed interval out until the dashboard was reopened.
@@ -89,16 +89,31 @@ const getPriceUpdateDuration = async () => {
 // Shared by every peers cell for one interval: each hover was a fresh metered /price bundle.
 const peerPriceCache = new Map<string, { at: number, data: any[] }>();
 
+// Peers that are list rows already have a price: used when the feed answer misses them or never came.
+const withListPrices = async (peerMembers: string[], data: any[]) => {
+  const priced = new Set(data.filter((p:any) => parseFloat(p?.ask) > 0 || parseFloat(p?.bid) > 0).map((p:any) => p.wkn));
+  const missing = peerMembers.filter(wkn => !priced.has(wkn));
+  if (!missing.length) return data;
+  const mainListData:any[] = await storage.getItem('local:MAIN_LIST') || [];
+  const fromList = missing.map(wkn => mainListData.find(item => item.wkn === wkn && (Number(item.ask) > 0 || Number(item.bid) > 0)))
+    .filter(Boolean)
+    .map((item:any) => ({ wkn: item.wkn, bid: item.bid, ask: item.ask, ratio: item.ratio, currency: item.currency, timestamp: item.timestamp }));
+  const listed = new Set(fromList.map((p:any) => p.wkn));
+  return [...data.filter((p:any) => !listed.has(p.wkn)), ...fromList];
+};
+
 export const getPeerPrices = async (peerMembers: string[]) => {
   const wkns = peerMembers.join(',');
   const cached = peerPriceCache.get(wkns);
-  if (cached && (fetchedThisClosedPeriod(cached.at) || Date.now() - cached.at < await getPriceUpdateDuration() * 60_000)) return cached.data;
+  if (cached && (fetchedThisClosedPeriod(cached.at) || Date.now() - cached.at < await getPriceUpdateDuration() * 60_000)) return withListPrices(peerMembers, cached.data);
   const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(wkns)}`;
   const apiData = await fetchFeed(url);
-  if (!apiData || apiData.status != 1) return null;
-  const data = apiData.data || [];
-  peerPriceCache.set(wkns, { at: Date.now(), data });
-  return data;
+  const data = apiData?.status == 1 ? (apiData.data || []) : [];
+  console.log("getPeerPrices", peerMembers.length, data.length);
+  // An empty answer is not cached: off-hours the cache lasts until the next open.
+  if (data.length) peerPriceCache.set(wkns, { at: Date.now(), data });
+  const merged = await withListPrices(peerMembers, data);
+  return merged.length ? merged : null;
 };
 
 // 10% slack: a timer tick lands seconds before the stamp expires, which would double the real interval.
@@ -109,8 +124,10 @@ const isStale = (stampedAt:any, updateMinutes:number, now:number, force = false,
 
 // Held rows only: a switch needs units to sell. Each unique peer is one metered position per interval.
 export const getPeerSwitchData = async (forceUpdate = false) => {
-  // isFeedBlocked also covers a missing or rejected key; off-hours the badge is hidden, so its peer prices are not worth paying for.
-  if (isFeedBlocked() || isApiRateLimited() || daysUntilMarketOpen() >= 0) return;
+  // isFeedBlocked also covers a missing or rejected key.
+  if (isFeedBlocked() || isApiRateLimited()) return;
+  // Off-hours the feed serves the last prices: fetched once per closed period for the hover card, no switch on untradeable quotes.
+  const marketClosed = daysUntilMarketOpen() >= 0;
 
   const mainListData:any[] = await storage.getItem('local:MAIN_LIST') || [];
   const updateMinutes = await getPriceUpdateDuration();
@@ -177,6 +194,7 @@ export const getPeerSwitchData = async (forceUpdate = false) => {
     if (failed && peerPrices.length < item.peer_members.length) return item;
     // The hover card reads the same bundle, so opening it this interval costs nothing.
     peerPriceCache.set(item.peer_members.join(','), { at: now, data: peerPrices });
+    if (marketClosed) return { ...item, peerSwitchUpdatedAt: currentDatetime };
     const best = peerSwitchBest(item, peerPrices);
     return { ...item, peer_switch: best ? { ...best, at: currentDatetime } : null, peerSwitchUpdatedAt: currentDatetime };
   });
@@ -762,7 +780,8 @@ export const calculateLatestMainListData = async (isPriceReload = false) => {
     let daysUntilPayout = 0;
     if (item.valuation_date) {
       const msInOneDay = 86_400_000;
-      daysUntilValuation = Math.floor(
+      // round, not floor: across a DST switch local midnights are 23 or 25 h apart
+      daysUntilValuation = Math.round(
         (new Date(item.valuation_date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / msInOneDay
       );
       // The customer is paid out 7 days after Bewertungstag, so yields run to payout; Black-Scholes keeps the real expiry.
