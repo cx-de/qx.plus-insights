@@ -37,7 +37,8 @@ jobs:
 
       - run: npm run compile
 
-      - run: npm run zip:all
+      # wxt directly: npm run zip:all would bump package.json past the tagged version
+      - run: npx wxt zip && npx wxt zip -b firefox && npx wxt zip -b edge
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -96,6 +97,8 @@ jobs:
             --verify-tag \
             --title "QX+ Insights $GITHUB_REF_NAME" \
             --notes "Installation via the stores. The ZIP files are intended for developers and for review purposes.
+
+          The extension builds are the \`qx-plus-insights-${GITHUB_REF_NAME#v}-<browser>.zip\` files. \"Source code (zip)\" and \"Source code (tar.gz)\" are added by GitHub from the tag.
 
           Verify a download: \`gh attestation verify <file> --repo $GH_REPO\` (without the GitHub API: add \`--bundle $BUNDLE\`) or \`sha256sum -c SHA256SUMS.txt --ignore-missing\`." \
             --generate-notes
