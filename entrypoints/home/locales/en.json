@@ -211,6 +211,7 @@
     "api_daily_limit_reached": "Daily API limit reached ({used}/{limit} positions). Prices resume at {time} (midnight Berlin time).",
     "api_daily_limit_reached_short": "Daily API limit reached. Prices resume at {time}.",
     "ask": "Ask",
+    "hom_ask": "hom. Ask",
     "underlying": "Underlying",
     "underlying_price": "Underlying price today",
     "quanto2": "Quanto",

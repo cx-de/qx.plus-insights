@@ -107,7 +107,8 @@ export const getPeerPrices = async (peerMembers: string[]) => {
   const wkns = peerMembers.join(',');
   const cached = peerPriceCache.get(wkns);
   if (cached && (fetchedThisClosedPeriod(cached.at) || Date.now() - cached.at < await getPriceUpdateDuration() * 60_000)) return withListPrices(peerMembers, cached.data);
-  const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(wkns)}`;
+  // src=peer keeps peer lookups out of the held-instrument stats; it is not forwarded upstream.
+  const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(wkns)}&src=peer`;
   const apiData = await fetchFeed(url);
   const data = apiData?.status == 1 ? (apiData.data || []) : [];
   console.log("getPeerPrices", peerMembers.length, data.length);
@@ -166,7 +167,7 @@ export const getPeerSwitchData = async (forceUpdate = false) => {
   try {
     for (const chunk of chunkArray(toFetch, globalPriceState.chunkSize)) {
       if (apiAuthFailed.value || isApiRateLimited()) { failed = true; break; }
-      const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(chunk.join(','))}`;
+      const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(chunk.join(','))}&src=peer`;
       const apiData = await fetchChunk(url, controller.signal);
       if (apiData === ABORTED) { failed = true; break; }
       if (!apiData) { failed = true; continue; }

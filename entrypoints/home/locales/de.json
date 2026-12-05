@@ -211,6 +211,7 @@
   "api_daily_limit_reached": "Tageslimit der API erreicht ({used}/{limit} Positionen). Kurse wieder ab {time} Uhr (Mitternacht deutscher Zeit).",
   "api_daily_limit_reached_short": "Tageslimit der API erreicht. Kurse wieder ab {time} Uhr.",
   "ask": "Brief",
+  "hom_ask": "hom. Brief",
   "underlying": "Basiswert",
   "underlying_price": "Kurs Basiswert heute",
   "quanto2": "Quanto",
