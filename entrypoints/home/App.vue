@@ -56,7 +56,6 @@ const cancelAccountSwitch = async () => {
   isNewAccount.value = false;
   const account = pendingAccount.value;
   if (account) await accountSnooze(account.broker, account.account_id);
-  console.log('cancelAccountSwitch, isNewAccount:', isNewAccount.value);
   await detectAccountChange();
 }
 
@@ -64,7 +63,6 @@ const addNewAccount = async () => {
   isNewAccount.value = false;
   const account = pendingAccount.value;
   if (!account) return;
-  console.log('addNewAccount', account.broker, account.account_id);
   await accountAccept(account.broker, account.account_id);
   await detectAccountChange();
 }
@@ -73,7 +71,6 @@ const replaceNewAccount = async () => {
   isNewAccount.value = false;
   const account = pendingAccount.value;
   if (!account) return;
-  console.log('replaceNewAccount', account.broker, account.account_id);
 
   // Only this broker's other accounts go; clearAllStockData() wiped all four brokers.
   const existing = (await accountList()).filter((r:any) => r.broker === account.broker
@@ -103,14 +100,12 @@ const detectAccountChange = async () =>{
   const next = await accountNextPrompt();
   // Never prompt against demo accounts, and never wipe the demo unasked: only a confirmed Sync click replaces it.
   if (next && (await storage.getItem('local:SAMPLE_DATA'))) {
-    console.log('detectAccountChange: sample data loaded, no prompt for', next.broker);
     pendingAccount.value = null;
     isNewAccount.value = false;
     return;
   }
   pendingAccount.value = next;
   isNewAccount.value = !!next;
-  console.log('detectAccountChange pendingAccount:', next);
 }
 
 onMounted(async () => {
@@ -126,7 +121,6 @@ onMounted(async () => {
 function onStorageChanged(changes:any, areaName:string) {
   if (areaName !== 'local') return;
   if (changes.NEW_ACCOUNTS) {
-    console.log('appp mounted onChange NEW_ACCOUNTS:', changes.NEW_ACCOUNTS.newValue);
     detectAccountChange();
   }
   // Membership, not equality: scrapers touch last_seen every 10 s, and a reload per touch would fight them.
@@ -134,7 +128,6 @@ function onStorageChanged(changes:any, areaName:string) {
     const keyset = (rows:any) => (Array.isArray(rows) ? rows : [])
       .map((r:any) => `${r.broker}::${r.account_id}`).sort().join('|');
     if (keyset(changes.ACCOUNTS.oldValue) !== keyset(changes.ACCOUNTS.newValue)) {
-      console.log('appp mounted onChange ACCOUNTS');
       accountsVersion.value++;
     }
   }

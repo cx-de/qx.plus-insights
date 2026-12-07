@@ -117,6 +117,32 @@ describe('backfillDailyTotals', () => {
     expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-20', to: '2026-11-30' } });
   });
 
+  it('treats a not_found reply as an answered span with no trading days', async () => {
+    await storage.setItem('local:MAIN_LIST', [share]);
+    // Only the 24th is missing, and the feed has no prices for it.
+    await storage.setItem('local:DAILY_TOTAL', ['2026-11-20', '2026-11-23', '2026-11-25', '2026-11-26', '2026-11-27'].map((date) => ({ date, total: 1, accounts: {} })));
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ success: false, error: 'not_found', message: 'No price history for this instrument in that range.' }), { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await backfillDailyTotals();
+    await backfillDailyTotals();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const first = new URL(String((fetchMock.mock.calls[0] as any)[0]));
+    expect(first.searchParams.get('mintime')).toBe(first.searchParams.get('maxtime'));
+    expect(await storage.getItem('local:HISTORY_BACKFILL_AT')).toBe(TODAY);
+    expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-24', to: '2026-11-24' } });
+    expect(errors).not.toHaveBeenCalled();
+
+    // The next day only the 30th is asked for; the 24th never again.
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    await backfillDailyTotals();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const second = new URL(String((fetchMock.mock.calls[1] as any)[0]));
+    expect(Number(second.searchParams.get('mintime'))).toBe(Date.parse('2026-11-30T12:00:00Z') / 1000);
+  });
+
   it('retries on the next open when every request failed', async () => {
     await storage.setItem('local:MAIN_LIST', [share]);
     await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);

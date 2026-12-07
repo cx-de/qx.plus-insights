@@ -472,7 +472,6 @@ const chartOptions = ref({
       
       centerText.value = `${label}\n${numberToGerman(percentage, false, 2)}%\n€ ${numberToGerman(value)}`;
     } else {
-      console.log("chartOptions onHover else");
       centerText.value = computeTopSliceText(chartData.value);
     }
 
@@ -489,7 +488,6 @@ const changeYesterdayPercentage = ref(0);
 const changeYesterdayKnown = ref(false);
 
 const updateChartData = async () => {
-  console.log("updateChartData =====");
 
   // Reset chart data structure AND day-change state so stale values from
   // a previous run can't linger when there's no history this time around
@@ -502,12 +500,10 @@ const updateChartData = async () => {
   changeYesterdayKnown.value = false;
 
   const positionMap = new Map<string, number>();
-  console.log("updateChartData listData", listData.value);
 
   // Build position data and calculate loan capital
   const netCash = netCashOf(listData.value);
   loanCapital.value = netCash < 0 ? Math.abs(netCash) : 0;
-  console.log("updateChartData loanCapital", loanCapital.value, netCash);
   
   // Separate view gives a product held in two accounts one slice per account.
   const separate = !accountViewCombined.value;
@@ -564,10 +560,8 @@ const updateChartData = async () => {
   }, 0);
   
   totalAmount.value = total;
-  console.log("updateChartData totalAmount", totalAmount.value);
 
   if (sorted.length === 0) {
-    console.log('updateChartData: No valid chart data after processing');
     return;
   }
 
@@ -600,7 +594,6 @@ const updateChartData = async () => {
   const own = totalAmount.value ?? 0;
   const loan = loanCapital.value ?? 0;
   
-  console.log("updateChartData loanCapital final", loanCapital.value);
 
   // Build chart data based on loan presence
   if (loanCapital.value === 0) {
@@ -637,7 +630,6 @@ const updateChartData = async () => {
 };
 
 watch(centerText, (newValue) => {
-  console.log("watch centerText",newValue);
   chartOptions.value.plugins.centerTextOption.text = newValue;
   if (chartRef.value?.chart) {
     chartRef.value.chart.update();
@@ -668,7 +660,6 @@ function createBreakdownChart({
   const sliceColors = (sorted:any) => sliceColorsOf(sorted, i => i.label);
 
   const update = () => {
-    console.log(`update${name}ChartData =====`);
     chartData.value = { labels: [], datasets: [] };
 
     const netCash = netCashOf(listData.value);
@@ -696,7 +687,6 @@ function createBreakdownChart({
       });
 
     if (sorted.length === 0) {
-      console.log(`update${name}ChartData: no data after processing`);
       return;
     }
 
@@ -840,7 +830,6 @@ const countryChartOptions = ref({
 
 const countryChartRef = ref<any>(null);
 const updateCountryChartData = () => {
-  console.log("updateCountryChartData =====");
   
   // Reset chart data structure
   countryChartData.value = {
@@ -878,7 +867,6 @@ const updateCountryChartData = () => {
     });
 
   if (sorted.length === 0) {
-    console.log('updateCountryChartData: No valid country chart data after processing');
     return;
   }
 
@@ -886,13 +874,10 @@ const updateCountryChartData = () => {
   const own = totalAmount.value ?? 0;
   const loan = loanCapital.value ?? 0;
   
-  console.log("updateCountryChartData loanCapital", loanCapital.value);
-  console.log("updateCountryChartData sorted", sorted);
 
   // Build chart data based on loan presence
   if (loanCapital.value === 0) {
     // Single ring - just country distribution
-    console.log("updateCountryChartData loanCapital === 0");
     countryChartData.value.labels = sorted.map(i => i.country);
     countryChartData.value.datasets = [
       {
@@ -904,7 +889,6 @@ const updateCountryChartData = () => {
     ];
   } else {
     // Double ring - capital structure (outer) + country distribution (inner)
-    console.log("updateCountryChartData loanCapital !== 0");
     countryChartData.value.labels = sorted.map(i => i.country);
     countryChartData.value.datasets = [
       {
@@ -922,7 +906,6 @@ const updateCountryChartData = () => {
     ];
   }
   
-  console.log("updateCountryChartData countryChartData final", countryChartData.value);
 
   // Update center text
   countryCenterText.value = computeTopSliceText(countryChartData.value);
@@ -978,7 +961,6 @@ const losers = ref<any[]>([]);
 
 async function getTopGainersAndLosers() {
   const history:any = (await storage.getItem('local:portfolio_history')) || [];
-  console.log("getTopGainersAndLosers history", history);
 
   // MAIN_LIST carries the feed's last_value_yesterday, so one price request is enough for a move.
   const records: any = (await storage.getItem('local:MAIN_LIST')) || [];
@@ -1078,7 +1060,6 @@ async function getTopGainersAndLosers() {
       };
     }
   ).filter(Boolean);
-  console.log("getTopGainersAndLosers all changes", changes);
 
   // Under half a cent prints as 0,00, so float noise must not count as a move.
   const positiveChanges = changes
@@ -1099,11 +1080,6 @@ async function getTopGainersAndLosers() {
     return !positiveChanges.some((g:any) => rowKeyOf(g) === key) && !negativeChanges.some((l:any) => rowKeyOf(l) === key);
   });
 
-  console.log("getTopGainersAndLosers todayData", todayData);
-  console.log("getTopGainersAndLosers changes", changes);
-  console.log("getTopGainersAndLosers remainingList", remainingList.value);
-  console.log("getTopGainersAndLosers positiveChanges", positiveChanges);
-  console.log("getTopGainersAndLosers negativeChanges", negativeChanges);
 
   // Rest Gainers Calculation
   const restGainers = positiveChanges.slice(5);
@@ -1184,7 +1160,6 @@ const formattedISINLink = (isin:any) =>{
 const allRecords = ref<any[]>([]);
 
 const updateBroker = async() =>{
-  console.log("updateBroker accountViewSelected",accountViewSelected.value);
 
   // Keep existing data visible during reload so the filter row, hero strip,
   // and donut cards don't collapse and cause the page to jump. initialLoad()
@@ -1206,7 +1181,6 @@ let priceInterval:any =null;
 
 const initialLoad = async ()=>{
   let records:any = await storage.getItem('local:MAIN_LIST') || [];
-  console.log("initialLoad records",records);
   await getTopGainersAndLosers();
   
   if(records.length){
@@ -1221,8 +1195,6 @@ const initialLoad = async ()=>{
     // (1 when a specific broker is selected, total when "All")
     numberOfBrokers.value = new Set(listData.value.map(item => item.broker)).size;
     
-    console.log("initialLoad accountViewSelected",accountViewSelected.value);
-    console.log("initialLoad listData",listData.value);
     // Distinct ISINs, not rows: one holding in two accounts is two rows but one position.
     totalPosition.value = new Set(
       listData.value.filter(item=> !isCash(item.stock_name)).map(item => item.isin)
@@ -1245,40 +1217,32 @@ const initialLoad = async ()=>{
 }
 
 const updateAllChartsData = ()=>{
-  console.log("updateAllChartsData =====");
   if (chartRef.value?.chart) {
-    console.log("updateAllChartsData chartRef update");
     chartRef.value.chart.update();
   }
   
   if (typeChartRef.value?.chart) {
-    console.log("updateAllChartsData typeChartRef update");
     typeChartRef.value.chart.update();
   }
 
   if (countryChartRef.value?.chart) {
-    console.log("updateAllChartsData countryChartRef update");
     countryChartRef.value.chart.update();
   }
   
   if (issuerChartRef.value?.chart) {
-    console.log("updateAllChartsData issuerChartRef update");
     issuerChartRef.value.chart.update();
   }
 
   if (currencyChartRef.value?.chart) {
-    console.log("updateAllChartsData currencyChartRef update");
     currencyChartRef.value.chart.update();
   }
 
   if (valuationDateChartRef.value?.chart) {
-    console.log("updateAllChartsData valuationDateChartRef update");
     valuationDateChartRef.value.chart.update();
   }
 }
 
 watch(accountsVersion, async () => {
-  console.log("Home accountsVersion changed");
   await updateBroker();
 });
 
@@ -1433,7 +1397,6 @@ onMounted( async() => {
   await initialLoad();
   await loadCountryChart();
   isLoadingAssetChart.value = false;
-  console.log("list konto",listData);
 
   const settings:any = await storage.getItem('local:settings');
   if(settings){
@@ -1445,7 +1408,6 @@ onMounted( async() => {
   const priceUpdateDuration = Number(settings?.price_duration) > 0 ? Number(settings.price_duration) : 30;
   if(apiKey.value){
     priceInterval = setInterval(async()=>{
-      console.log("settings reloadPriceData");
       if(isPriceLoading.value) return false;
       await reloadProductData();
     }, priceUpdateDuration * 60 * 1000);

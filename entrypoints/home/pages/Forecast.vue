@@ -692,7 +692,6 @@ function readForecastRange() {
 }
 
 function selectRange(range:any) {
-  console.log("selectRange", range);
   selectedRange.value = range;
   try {
     localStorage.setItem('forecastRange', range);
@@ -1169,7 +1168,6 @@ function readShowReinvest() {
 }
 
 function setShowReinvest(value:any) {
-  console.log("setShowReinvest", value);
   showReinvest.value = !!value;
   try {
     localStorage.setItem('forecastShowReinvest', showReinvest.value ? '1' : '0');
@@ -1869,7 +1867,6 @@ const excludeSuggestions = computed(() => {
 });
 
 async function updateExcludedWkns() {
-  console.log("updateExcludedWkns", excludedWkns.value);
   await storage.setItem('local:SCENARIO_EXCLUDED_WKNS', [...excludedWkns.value]);
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
@@ -1997,7 +1994,6 @@ function virtualPutsContribution(scenario:any, date:any) {
 }
 
 async function updateVirtualPuts() {
-  console.log("updateVirtualPuts", virtualPuts.value.length);
   await storage.setItem('local:SCENARIO_VIRTUAL_PUTS', deepCloneReactiveData(virtualPuts.value));
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
@@ -2022,7 +2018,6 @@ async function addVirtualPut() {
     // An edit is a re-buy at the new price, so the premium date moves to today as well.
     created_at: todayIso(),
   };
-  console.log("addVirtualPut", put.underlying_name, !!original);
 
   const error = virtualPutValidate(put, startOfToday());
   if (error) {
@@ -2656,7 +2651,6 @@ const isChartEmpty = computed(() => !isLoading.value
 
 // Getrennt draws one line set per account, so the chart must be rebuilt too.
 const onCombineChange = async () => {
-  console.log("onCombineChange", accountViewCombined.value);
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
 };

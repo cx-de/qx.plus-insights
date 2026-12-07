@@ -269,7 +269,6 @@ const getPeerProductData = async () => {
   peerProducts.value = await storage.getItem('local:PEER_PRODUCTS') || [];
   
   const today = todayIso();
-  console.log("getPeerProductData peerProducts",peerProducts.value);
   
     // Normalize peer members to array
   const allPeerMembers = Array.isArray(props.peer_members)
@@ -285,7 +284,6 @@ const getPeerProductData = async () => {
     return !match || match.lastUpdated !== today;
   });
 
-  console.log("getPeerProductData wknList",wknList);
   const chunkSize = 10;
   const wknChunks = chunkArray(wknList, chunkSize);
   let allApiData:any[] = [];
@@ -308,9 +306,6 @@ const getPeerProductData = async () => {
       allApiData.map(product => [product.wkn, { ...product, lastUpdated: today }])
     );
     
-    console.log("getPeerProductData apiMap", apiMap);
-    console.log("getPeerProductData apiMap Object", Object.values(apiMap));
-    console.log("getPeerProductData peerProducts length", peerProducts.value.length);
     
     if(peerProducts.value.length === 0){
       peerProducts.value = Object.values(apiMap);
@@ -335,12 +330,10 @@ const getPeerProductData = async () => {
 
     }
 
-    console.log("getPeerProductData peerProducts update", peerProducts.value);
     
     // Every hover runs this now, so only write when the feed actually answered.
     if (allApiData.length) {
       const clonedData = deepCloneReactiveData(peerProducts.value);
-      console.log("getPeerProductData clonedData",clonedData);
       await storage.setItem('local:PEER_PRODUCTS',clonedData);
     }
     

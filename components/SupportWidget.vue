@@ -267,7 +267,6 @@ const showForm = (capture: any) => {
 };
 
 const openForm = async () => {
-  console.log('openForm');
   dropScreenshot();
   includeScreenshot.value = supportFormDefaults().includeScreenshot;
   hideNumbers.value = supportFormDefaults().hideNumbers;
@@ -299,7 +298,6 @@ const toggleScreenshot = (on: any) => {
 };
 
 const captureScreenshot = async (delay = 0) => {
-  console.log('captureScreenshot', delay);
   if (capturing.value) return;
   // A cancelled run cannot stop the renderer, so its late result is recognised by this id and dropped.
   const run = ++captureRun;
@@ -342,7 +340,6 @@ const captureScreenshot = async (delay = 0) => {
 
 // Back to the form unchanged: a first capture stays unticked, a retake keeps the earlier image.
 const cancelCapture = () => {
-  console.log('cancelCapture');
   captureRun++;
   capturing.value = false;
   countdown.value = 0;
@@ -681,7 +678,6 @@ const clearStrokes = () => { strokes.value = []; redraw(); };
 const toBlob = (canvas: HTMLCanvasElement) => new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
 
 const submit = async () => {
-  console.log('submitSupport');
   sending.value = true;
   errors.value = {};
   formError.value = '';

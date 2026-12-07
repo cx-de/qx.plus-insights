@@ -23,7 +23,6 @@ const NOT_FOUND_RETRY_MS = 24 * 60 * 60 * 1000;
 let syncInFlight = false;
 
 export function addSyncButtonOnWikifolio(){
-  console.log("addSyncButtonOnWikifolio");
   if (document.querySelector('.sync-qx-button')) return;
   // Positions are only on the my-wikifolios trade page; the public /w/ page has just the trades.
   if (!window.location.href.includes("/trade/")) return;
@@ -101,7 +100,6 @@ async function wikifolioRunSync(button:any) {
 }
 
 export function addCustomRowHeaderWikifolio() {
-  console.log("addCustomRowHeaderWikifolio");
   const table = document.querySelector(".c-r-table__tr.c-r-table__tr--head");
   if (!table) return;
 
@@ -120,7 +118,6 @@ export function addCustomRowHeaderWikifolio() {
 }
 
 export async function updateCustomRowDataWikifolio(){
-  console.log("updateCustomRowDataWikifolio");
 
   const result = await chrome.storage.local.get(['MAIN_LIST']) || [];
   if (!result.MAIN_LIST?.length) return;
@@ -140,7 +137,6 @@ export async function updateCustomRowDataWikifolio(){
       const parentISIN = row.querySelector('.isin')?.textContent.trim();
       if (parentISIN && !row.nextElementSibling?.classList.contains("custom-extra-row")) {
         let currentRowData = ownRows.find(item => item.isin === parentISIN);
-        console.log("updateCustomRowDataWikifolio parentISIN",parentISIN);
 
         if(currentRowData){
           const extra = document.createElement("tr");
@@ -162,7 +158,6 @@ export async function updateCustomRowDataWikifolio(){
 }
 
 async function syncWikiFolioUser() {
-  console.log("syncWikiFolioUser");
   
   try{
     const storedSession = await chrome.storage.local.get({ CUR_WIKIFOLIO: null });
@@ -188,8 +183,6 @@ async function syncWikiFolioUser() {
       // null while a prompt is pending, which is what freezes this broker's writes.
       currentAccountId = await accountDetect(broker, String(currentSessionId));
       if (currentAccountId) await chrome.storage.local.set({ CUR_WIKIFOLIO: currentAccountId });
-    } else {
-      console.log('syncWikiFolioUser not found in cookies');
     }
   }catch (err) {
     // Last known id stays in the module snapshot; a parse failure must not blank it.
@@ -198,7 +191,6 @@ async function syncWikiFolioUser() {
 }
 
 function checkIfWikiFolioStocksLoaded() {
-  console.log("checkIfWikiFolioStocksLoaded");
 
   // Find all table rows that may contain positions
   const rows = document.querySelectorAll(".c-r-table tbody .c-r-table__tr");
@@ -273,7 +265,6 @@ async function getWKNFromDetailPage(row:any, type='stock') {
 
 //Get All Stock Data
 async function getAllStockDataWikiFolio(){
-    console.log("getAllStockDataWikiFolio");
     const deposite_number = wikifolioDepotId();
     
     const rows = document.querySelectorAll<HTMLElement>(".c-r-table tbody .c-r-table__tr");
@@ -301,12 +292,9 @@ async function getAllStockDataWikiFolio(){
       const stock_name = row.querySelector("a span")?.textContent.trim() ?? "";
       
       const type = currentGroup || 'certificate';
-      console.log("getAllStockDataWikiFolio currentGroup",currentGroup);
-      console.log("getAllStockDataWikiFolio type",type);
 
       const isin = isinEl!.textContent.trim();
       const wkn = await getWKNFromDetailPage(row,type);
-      console.log("getAllStockDataWikiFolio wkn",wkn);
       
       const bid = wikifolioToNumber(row.querySelector(".tick-data .nowrap")?.textContent);
       const stocks_owned = wikifolioToNumber(row.querySelector(".tick-data-quantity")?.textContent);
@@ -391,7 +379,6 @@ function wikifolioCashRow(stored:any, depotId:any) {
 export async function mainWikiFolioSaveDataToLocalStorage(strict = false){
   const skip = (reason:any) => {
     if (strict) throw new Error(reason);
-    console.log(`wikifolio: ${reason}`);
     return null;
   };
   try{
@@ -417,7 +404,6 @@ export async function mainWikiFolioSaveDataToLocalStorage(strict = false){
     const rows = cash ? [...freshWikifolio, cash] : freshWikifolio;
     // Depot-scoped: one user can own several wikifolios, and saving one must not wipe the others.
     await chrome.storage.local.set({ WIKIFOLIO: accountReplaceRows(stored, rows, broker, currentAccountId, depotId) });
-    console.log("wikifolio: Saved Data To Local Storage!");
 
     updateCustomRowDataWikifolio();
     return freshWikifolio;
@@ -588,7 +574,6 @@ async function wikifolioSyncPurchaseDates(positions:any, onProgress:any) {
   const cache = await wikifolioLoadPurchaseCache();
   const needed = (positions || []).filter((p:any) =>
     p.isin && wikifolioNeedsPurchaseDate(cache[wikifolioPurchaseKey(p.account_id, p.deposite_number, p.isin)], p.stocks_owned));
-  console.log("wikifolioSyncPurchaseDates needed", needed.length);
   if (!needed.length) return 0;
 
   const buys = await wikifolioFetchBuyDates(needed.map((p:any) => p.isin), onProgress);

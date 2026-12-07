@@ -182,10 +182,8 @@ function justtradeClosePopover(trigger:any) {
 
 // The trigger has no stable hook, so try header buttons until one opens the Kundennummer popover.
 async function justtradeOpenPopoverForAccount() {
-  console.log("justtradeOpenPopoverForAccount");
   const triggers = justtradeHeaderTriggers().slice(0, 6);
   // Count only: a header button's text can be the user's name or Kundennummer.
-  console.log("justtradeOpenPopoverForAccount candidates", triggers.length);
   for (const trigger of triggers) {
     // Plain click first: the full pointer sequence can open and immediately re-close a toggle.
     for (const press of [(el:any) => el.click(), justtradePress]) {
@@ -205,7 +203,6 @@ async function justtradeOpenPopoverForAccount() {
       }
     }
   }
-  console.log("justtradeOpenPopoverForAccount id not found");
   return null;
 }
 
@@ -232,7 +229,6 @@ export function justtradeApiPending(pendingAt:number, payloadAt:number, now:numb
 }
 
 async function justtradeSyncUser(interactive = false) {
-  console.log("justtradeSyncUser", interactive);
   try {
     if (justtradeApiPending(apiPendingAt, apiPositions?.at || 0, Date.now())) {
       currentAccountId = null;
@@ -315,7 +311,6 @@ function justtradeListenForApi() {
     apiPositions = { positions: Array.isArray(event.data.positions) ? event.data.positions : [], total: event.data.total, at: Date.now() };
     // Every depot load carries the session's hash, so justtradeSyncUser catches a login switch without Sync.
     if (justtradeIsValidHash(event.data.userHash)) apiUserHash = event.data.userHash;
-    console.log("justtradeListenForApi securities", apiPositions.positions.length);
   });
   window.postMessage({ source: 'qx-justtrade-ext', kind: 'request' }, window.location.origin);
 }
@@ -361,7 +356,6 @@ async function justtradeApplyApiPositions() {
 
 // Pressing the depot's own refresh makes the site re-fetch /securities, which the hook forwards.
 async function justtradeRefreshApi() {
-  console.log("justtradeRefreshApi");
   const before = apiPositions?.at || 0;
   const root = justtradeDepotRoot();
   const refresh = root?.querySelector('button[aria-label="Aktualisieren"], button[aria-label="Update"]');
@@ -387,7 +381,6 @@ export function justtradeCryptoSymbolIn(actions:any) {
 
 // The crypto symbol (BTC) is only rendered in the expanded row, so Sync opens each unmatched row once.
 async function justtradeReadCryptoSymbols() {
-  console.log("justtradeReadCryptoSymbols");
   if (!currentAccountId) return;
   const cache = await justtradeLoadIsinCache();
   let changed = false;
@@ -430,7 +423,6 @@ function justtradeTotalEntries() {
 }
 
 async function justtradeMaxPageSize() {
-  console.log("justtradeMaxPageSize");
   const root = justtradeDepotRoot();
   const combo = root?.querySelector('[role="combobox"][aria-haspopup="listbox"]');
   if (!combo) return;
@@ -555,24 +547,20 @@ export function justtradeIsEmptyDepot(api:any, accordionCount:number, now:number
 }
 
 async function justtradeSaveDataToLocalStorage(interactive = false) {
-  console.log("justtradeSaveDataToLocalStorage", interactive);
   try {
     await justtradeSyncUser(interactive);
 
     // Rows with no account_id would merge into the wrong account.
     if (!currentAccountId) {
-      console.log("justtrade: account id unknown, press Sync QX+");
       return false;
     }
 
     if (justtradeIsTranslated()) {
-      console.log("justtrade: page is Chrome-translated, numbers unreliable, skipping save");
       return false;
     }
 
     // Depot check first: off DEPOT, another "Verfügbar" was saved as cash and an empty payload wiped positions.
     if (!justtradeIsOnDepotPage()) {
-      console.log("justtrade: depot not visible, skipping save");
       return false;
     }
 
@@ -581,7 +569,6 @@ async function justtradeSaveDataToLocalStorage(interactive = false) {
     // Cash-only depot: zero DOM rows is ambiguous, but an empty /securities response proves no positions.
     if (justtradeIsEmptyDepot(apiPositions, justtradeDepotAccordions().length, Date.now())) {
       await justtradeWriteRows([]);
-      console.log("justtrade: empty depot, cash only");
       return true;
     }
 
@@ -589,27 +576,22 @@ async function justtradeSaveDataToLocalStorage(interactive = false) {
     const accordions = justtradeDepotAccordions();
     const rows = justtradeGetAllStockData(await justtradeLoadIsinCache());
     // Rows still without ISIN/WKN are skipped; they never block the save.
-    if (unmatchedRows.length) console.log("justtrade: skipped, no ISIN/WKN", unmatchedRows.length);
 
     // Never persist an empty scrape: getLatestData would read every position as sold.
     if (!rows.length) {
-      console.log("justtrade: no rows scraped, skipping save");
       return false;
     }
     // Before the first /securities payload an unmatched row may be a real security; saving would drop it and its notes.
     if (unmatchedRows.length && !apiPositions) {
-      console.log("justtrade: waiting for depot API, skipping save", unmatchedRows.length);
       return false;
     }
     // A replace from one page would delete the positions on the other pages.
     const total = justtradeTotalEntries();
     if (total !== null && total > accordions.length) {
-      console.log("justtrade: incomplete depot, skipping save", { total, visible: accordions.length, rows: rows.length });
       return false;
     }
 
     await justtradeWriteRows(rows);
-    console.log("justtrade: Saved Data To Local Storage!", rows.length);
     return true;
   } catch (err) {
     // The next tick retries with a fresh DOM; stored rows stay untouched.
@@ -625,7 +607,6 @@ async function justtradeSaveDataToLocalStorage(interactive = false) {
 
 function justtradeAddThirdRowHeader(...labels:any) {
   if (extraRowLabels) return false;
-  console.log("justtradeAddThirdRowHeader");
   extraRowLabels = labels;
   return true;
 }
@@ -653,7 +634,6 @@ function justtradeApplyTheme(block:any, classes:any) {
 }
 
 function justtradeCreateEmptyRowsToFill(isinCache:any) {
-  console.log("justtradeCreateEmptyRowsToFill");
   if (!extraRowLabels) return false;
   for (const acc of justtradeDepotAccordions()) {
     const content = acc.querySelector('.MuiAccordionSummary-content');
@@ -697,7 +677,6 @@ function justtradeCreateEmptyRowsToFill(isinCache:any) {
 }
 
 async function justtradeUpdateCustomRowData(isinCache:any) {
-  console.log("justtradeUpdateCustomRowData");
   try {
     const blocks = Array.from(document.querySelectorAll('.qx-extra-row')) as any[];
     if (!blocks.length) return false;
@@ -749,7 +728,6 @@ function justtradeSyncTitle() {
 }
 
 async function justtradeRunSync() {
-  console.log("justtradeRunSync");
   if (syncInFlight) return;
   // Declined: the demo stays and nothing is saved, which is not a failed sync.
   if (await contentSampleGate() === 'declined') {
@@ -847,7 +825,6 @@ async function justtradeDebug() {
     storedRows: ((await chrome.storage.local.get(['JUSTTRADE'])).JUSTTRADE || []).length,
     scrapedRows: justtradeGetAllStockData(await justtradeLoadIsinCache()).length,
   };
-  console.log("qxJusttradeDebug", JSON.stringify(report, null, 2));
   return report;
 }
 
@@ -876,7 +853,6 @@ function justtradeListenForTabClicks() {
 export async function mainJusttrade() {
   // Extension reloaded: this orphaned loop must stop instead of throwing every tick.
   if (!chrome.runtime?.id) return;
-  console.log("mainJusttrade");
   try {
     justtradeListenForApi();
     justtradeListenForTabClicks();

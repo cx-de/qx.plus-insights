@@ -38,7 +38,6 @@ const accountCount = computed(() =>
   new Set((props.rows as any[]).filter((row:any) => row?.broker).map((row:any) => accountKeyOf(row))).size);
 
 const set = (value:any) => {
-  console.log("CombineSwitch set", value);
   accountViewCombined.value = !!value;
   accountViewCombinedSave();
   emit('change');

@@ -19,7 +19,6 @@ export async function contentSampleGate(): Promise<'none' | 'replaced' | 'declin
   if (!await storage.getItem('local:SAMPLE_DATA')) return 'none';
   const result = window.confirm(i18n.global.t('tour.sample.replace_confirm')) ? 'replaced' : 'declined';
   if (result === 'replaced') await storageClearKeepPrivate();
-  console.log('contentSampleGate', result);
   return result;
 }
 

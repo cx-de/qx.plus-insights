@@ -75,11 +75,9 @@ const confirmApiAuthFailed = async () => {
       if (rejected === null) {
         // No verdict: keep the current state, but restart the wait so the next check isn't instant.
         if (apiAuthFailed.value) await storage.setItem('local:api_auth_failed_at', Date.now());
-        console.log("confirmApiAuthFailed", "no verdict");
         return apiAuthFailed.value;
       }
       await setApiAuthFailed(rejected);
-      console.log("confirmApiAuthFailed", rejected);
       return rejected;
     })().finally(() => { authProbe = null; });
   }
@@ -90,7 +88,7 @@ const confirmApiAuthFailed = async () => {
 const feedPath = (url:any) => { try { return new URL(url).pathname; } catch { /* unparsable URL, log nothing of it */ return ''; } };
 
 // Returns null on failure so callers can tell a failed fetch from a genuinely empty one.
-export const fetchFeed = async (url:any, signal?:any) => {
+export const fetchFeed = async (url:any, signal?:any, opts:any = {}) => {
   // Every later chunk would be refused too, and each refusal still counts against the quota.
   if (isApiRateLimited()) return null;
 
@@ -122,6 +120,10 @@ export const fetchFeed = async (url:any, signal?:any) => {
     if (isLimitReply(body)) {
       await setApiRateLimit(body);
       return null;
+    }
+    // A range with no trading days (holiday, not yet issued) is an answer; treated as a failure it was asked again daily.
+    if (opts.emptyOnNotFound && res.status === 404 && body?.error === 'not_found') {
+      return { status: 1, data: [] };
     }
     console.error('fetchFeed non-OK:', res.status, feedPath(url));
     return null;

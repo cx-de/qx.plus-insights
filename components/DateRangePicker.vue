@@ -52,7 +52,6 @@ const modalDate = ref<any>({
 })
 
 const isSelectingStartDate = ref(true)
- console.log('[DateRangePicker] props.modelValue:', props.modelValue)
 
 // Sync local → emit to parent
 watch([startDate, endDate], () => {
@@ -63,7 +62,6 @@ watch([startDate, endDate], () => {
 
 // Sync parent → local
 watch(() => modalDate,(val) => {
-    console.log('[DateRangePicker] Emitting modalDate:', val.value)
     startDate.value = val.value.start
     endDate.value = val.value.end
     emit('update:modelValue', val.value)

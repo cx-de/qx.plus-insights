@@ -375,14 +375,14 @@
                                     <template v-else>&nbsp;</template>
                                   </template>
 
-                                  <!-- Combined rows are display-only; per-account inputs and alerts live on the split view. -->
+                                  <!-- Combined rows are display-only; per-account inputs live on the split view, while selection and alerts act on all accounts. -->
                                   <template v-else-if="row.original.isCombined && cell.column.id === 'stock_name'">
                                     {{ row.original.stock_name }}
                                     <Badge variant="secondary" class="ml-1 font-normal">
                                       {{ $t('accounts_selected', { count: row.original.combined_count }) }}
                                     </Badge>
                                   </template>
-                                  <template v-else-if="row.original.isCombined && ['select', 'notes', 'position_target_percentage', 'actions'].includes(cell.column.id)">&nbsp;</template>
+                                  <template v-else-if="row.original.isCombined && ['notes', 'position_target_percentage'].includes(cell.column.id)">&nbsp;</template>
 
                                   <template v-else-if="cell.column.id === 'isin'">
                                     <a v-if="isinLink" :href="formattedISINLink(row.original.isin)" target="_blank"
@@ -619,7 +619,7 @@
                               <TableCell v-for="column in columns" :key="column.id"
                                 :class="cellClass(column.id)" :style="stickyStyle(column.id)">
                                 <template v-if="column.id === 'select'">
-                                  <Button @click="removeItemFromGroup(row.original.id,item.original.id)" class="mr-2 h-8 w-8"
+                                  <Button @click="removeItemFromGroup(row.original.id,item.original)" class="mr-2 h-8 w-8"
                                     size="icon" variant="ghost"
                                     :title="$t('delete_from_group')" :aria-label="$t('delete_from_group')">
                                     <X class="h-4 w-4 text-destructive" />
@@ -637,6 +637,15 @@
                                   <template v-else-if="column.id === 'account'">{{ accountLabel(item.original.broker, item.original.account_id) }}</template>
                                   <template v-else>&nbsp;</template>
                                 </template>
+
+                                <!-- Same as the top-level combined line: per-account inputs live on the split view. -->
+                                <template v-else-if="item.original.isCombined && column.id === 'stock_name'">
+                                  {{ item.original.stock_name }}
+                                  <Badge variant="secondary" class="ml-1 font-normal">
+                                    {{ $t('accounts_selected', { count: item.original.combined_count }) }}
+                                  </Badge>
+                                </template>
+                                <template v-else-if="item.original.isCombined && ['notes', 'position_target_percentage'].includes(column.id)">&nbsp;</template>
 
                                 <template v-else-if="column.id === 'peer_members' && peerLocked">
                                   <PeerLockedLink v-if="isDerivativeType(item.original.type)" />
@@ -1027,7 +1036,12 @@
                       <TableRow v-for="alert in alerts" :key="alert.id">
                         <TableCell>{{ alert.alert_name }}</TableCell>
                         <TableCell>{{ $t(alert.type) }}</TableCell>
-                        <TableCell>{{ alert.stock_name }}</TableCell>
+                        <TableCell>
+                          {{ alert.stock_name }}
+                          <Badge v-if="alert.combined" variant="secondary" class="ml-1 font-normal">
+                            {{ $t('accounts_selected', { count: alert.combined_accounts?.length || 0 }) }}
+                          </Badge>
+                        </TableCell>
                         <TableCell>{{ alert.wkn }}</TableCell>
                         <TableCell>{{ $t(alert.field) }}</TableCell>
                         <TableCell>{{ conditionLabel(alert.condition) }}</TableCell>
@@ -1144,7 +1158,7 @@ import {
   mainListWriteChanges,
   getPeerSwitchData,
 } from '~/utils/price-data-utils'
-import { TOTAL_COLUMNS, WEIGHTED_COLUMNS, CONDITION_KEYS, alertValueText, alertMatchesRow, sumTotals, computeGroupTotals, alertRequestNotifications } from '~/utils/alert-utils'
+import { TOTAL_COLUMNS, WEIGHTED_COLUMNS, CONDITION_KEYS, alertValueText, alertMatchesRow, alertCombinedRow, sumTotals, computeGroupTotals, alertRequestNotifications } from '~/utils/alert-utils'
 
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -1313,12 +1327,10 @@ const onAccountFilterChange = async () => {
 
 // Selection is keyed per account; after a flip those rows may not be on screen at all.
 const onCombineChange = () => {
-  console.log("onCombineChange", accountViewCombined.value);
   rowSelection.value = {};
 };
 
 watch(accountsVersion, async () => {
-  console.log("List accountsVersion changed");
   // Controllers pile up in the module-level array otherwise; only cancel empties it.
   cancellAllRequests();
   await getLatestData();
@@ -1352,7 +1364,9 @@ const issuerOptions = computed(() => {
 });
 
 // Must match getRowId exactly: rowSelection is keyed by whatever that returns.
-const tableRowKey = (row:any) => row?.isGroup ? row.id : accountRowKey(row);
+// A combined row has no account; its sorted child keys are its own, so it stays two rows across group and top level, and survives a reorder.
+const tableRowKey = (row:any) => row?.isGroup ? row.id
+  : row?.isCombined ? `combined|${[...(row.combined_keys || [])].sort().join(',')}` : accountRowKey(row);
 
 const groupAwareRowFilter = (row:any, columnId:any, filterValues:any) => {
   const original = row.original
@@ -1702,7 +1716,9 @@ const accountScopedData = computed(() => {
 // computed may be written back to LIST_DATA, or per-account notes and cost bases are lost.
 const combinedData = computed(() => {
   if (!accountViewCombined.value) return accountScopedData.value;
-  return accountCombineRows(accountScopedData.value);
+  // Inside groups too, or a group holding both accounts of a product shows it twice; totals still read the raw items.
+  return accountCombineRows(accountScopedData.value)
+    .map((entry:any) => entry.isGroup ? { ...entry, items: accountCombineRows(entry.items) } : entry);
 });
 
 //filter with row, group sub rows and also column filter
@@ -1780,8 +1796,6 @@ const table = useVueTable({
   getSubRows: row => row.isGroup ? row.items : [],
   debugTable: false,
 
-  // Combined rows are not stored, so combineRows would find nothing in listData; Cash rows are.
-  enableRowSelection: row => !row.original?.isCombined,
   enableSubRowSelection: true,
 });
 
@@ -1790,9 +1804,18 @@ const currentRow = ref<any>(null);
 const selectedGroup = ref<any>(null);
 const selectedProducts = ref<any[]>([]);
 
+// Combined rows are not stored, so a selected one stands in for the account rows it was built from.
+const selectedCombinedRows = (selectedIds:Set<string>) => combinedData.value
+  .flatMap((entry:any) => entry.isGroup ? (entry.items || []) : [entry])
+  .filter((row:any) => row.isCombined && selectedIds.has(tableRowKey(row)));
+
 watch(rowSelection, (newVal) => {
   const selectedIds = new Set(Object.keys(newVal));
-  
+  const combinedSelected = selectedCombinedRows(selectedIds);
+  for (const row of combinedSelected) {
+    for (const key of row.combined_keys || []) selectedIds.add(key);
+  }
+
   selectedProducts.value = [];
   listData.value.map(item => {
     if (selectedIds.has(tableRowKey(item))){
@@ -1811,9 +1834,12 @@ watch(rowSelection, (newVal) => {
   
   // Cash has no wkn, so name it by its label or a cash-only group gets the name ", ".
   const wknValues = selectedProducts.value.map(item => isCashRow(item) ? cashLabel(item) : item.wkn);
-  groupName.value = wknValues.join(', ');
+  // Deduped: a combined row brings the same wkn once per account.
+  groupName.value = [...new Set(wknValues)].join(', ');
 
-  currentRow.value = selectedProducts.value[0];
+  // A single combined pick alerts on the combined position, not on its first account.
+  currentRow.value = Object.keys(newVal).length === 1 && combinedSelected.length === 1
+    ? combinedSelected[0] : selectedProducts.value[0];
 });
 
 // Watch Column Order and Save Changes
@@ -1991,7 +2017,7 @@ const removeGroup = async (groupId:any) => {
 };
 
 
-const removeItemFromGroup = async (groupId:any, itemId:any) => {
+const removeItemFromGroup = async (groupId:any, row:any) => {
   const groupIndex = listData.value.findIndex(item => item.id === groupId && item.isGroup);
   if (groupIndex === -1) {
     notifyError(MSG_GROUP_NOT_FOUND);
@@ -1999,18 +2025,22 @@ const removeItemFromGroup = async (groupId:any, itemId:any) => {
   }
 
   const group = listData.value[groupIndex];
-  const itemIndex = group.items.findIndex((item:any) => item.id === itemId);
-  if (itemIndex === -1) {
+  // A combined line has no id of its own; it stands for every account row it was built from.
+  // A plain row still moves only its first match, as before: a group can hold the same position twice.
+  const firstIndex = row?.isCombined ? -1 : group.items.findIndex((item:any) => item.id === row?.id);
+  const isTarget: (item:any, index:number) => boolean = row?.isCombined
+    ? (item:any) => (row.combined_keys || []).includes(accountRowKey(item))
+    : (_item:any, index:number) => index === firstIndex;
+  const itemsToMove = group.items.filter(isTarget);
+  if (!itemsToMove.length) {
     notifyError(MSG_ITEM_NOT_FOUND_IN_GROUP);
     return;
   }
-
-  // Remove the item
-  const [itemToMove] = group.items.splice(itemIndex, 1);
+  group.items = group.items.filter((item:any, index:number) => !isTarget(item, index));
 
   // Create a shallow clone of the listData
   const updatedList = [...listData.value];
-  updatedList.push(itemToMove);
+  updatedList.push(...itemsToMove);
 
   if (group.items.length === 0) {
     updatedList.splice(groupIndex, 1);
@@ -2611,7 +2641,6 @@ const paintFromStorage = async() =>{
 }
 
 const refreshFromNetwork = async(isPriceReload=false) =>{
-  console.log("refreshFromNetwork", isPriceReload);
   // The banner already explains the wait; cached rows stay until the window reopens.
   if (isApiRateLimited()) {
     // The paint skipped DAILY_TOTAL expecting this pass; save from cached prices as the old failed-fetch path did.
@@ -2805,9 +2834,9 @@ function getTitleForHL(field:any, currentValue:any) {
 }
 
 // alert.type is the alert scope (stock/group/total); the instrument type lives on the position row.
-const alertRowType = (alert:any) => alert.type === 'stock'
-  ? mainListData.value.find((i:any) => i.wkn === alert.type_id && i.stock_name === alert.stock_name && alertMatchesRow(alert, i))?.type
-  : undefined;
+const alertRowType = (alert:any) => alert.type !== 'stock' ? undefined
+  : alert.combined ? alertCombinedRow(alert, mainListData.value)?.type
+  : mainListData.value.find((i:any) => i.wkn === alert.type_id && i.stock_name === alert.stock_name && alertMatchesRow(alert, i))?.type;
 
 // Called per cell, so bucket once instead of scanning every alert per cell.
 const alertsByKey = computed(() => {
@@ -2891,6 +2920,10 @@ function setAlertFields(){
       { value: 'dc_dist_cap', label: colLabel('dc_dist_cap') },
       { value: 'dc_dist_barrier', label: colLabel('dc_dist_barrier') },
     ];
+    // Blanked on a combined row (it is per purchase), so an alert on it could never fire.
+    if (selectedItem.value?.isCombined || selectedEditItem.value?.combined) {
+      fieldOptions.value = fieldOptions.value.filter((o:any) => o.value !== 'yield_pa_since_purchase');
+    }
   }else if(alertType.value=='total'){
     fieldOptions.value = [
       { value: 'total_entry_value', label: colLabel('total_entry_value') },
@@ -2996,6 +3029,7 @@ async function createAlert() {
     // same alert being created for a second account.
     && (a.account_id ?? '') === (selectedItem.value?.account_id ?? '')
     && (a.broker ?? '') === (selectedItem.value?.broker ?? '')
+    && !!a.combined === !!selectedItem.value?.isCombined
   )
 
   if (exists) {
@@ -3018,6 +3052,10 @@ async function createAlert() {
     account_id: selectedItem.value.account_id,
     status:0, //0:pending, 1:complete
   }
+  // Fixed account set: an account that buys this product later does not silently change the figure.
+  if (alertType.value === 'stock' && selectedItem.value.isCombined) {
+    Object.assign(newAlert, { combined: true, combined_accounts: [...(selectedItem.value.combined_accounts || [])] });
+  }
 
   // The background checks a newly pending alert at once, so one already met fires without waiting for prices.
   await mutateAlerts((list) => [...list, newAlert]);
@@ -3035,15 +3073,19 @@ async function openEditAlert(id:any) {
     const currentAlert = alerts.value[idx];
     
     alertType.value = currentAlert.type;
-    setAlertFields();
-    
-    if(alertType.value==='stock'){
+
+    if(alertType.value==='stock' && currentAlert.combined){
+      // Not on screen while split, so rebuild it from MAIN_LIST for the current-value prefill.
+      selectedItem.value = alertCombinedRow(currentAlert, mainListData.value);
+    }else if(alertType.value==='stock'){
       selectedItem.value = listData.value.find(item => item.wkn === currentAlert.type_id && alertMatchesRow(currentAlert, item));
     }else if(alertType.value==='total'){
       selectedItem.value = listTotal.value;
     }
 
     selectedEditItem.value = currentAlert;
+    // After both are set: the field list depends on whether this is a combined alert.
+    setAlertFields();
     
     alertForm.id = selectedEditItem.value.id;
     alertForm.alert_name = selectedEditItem.value.alert_name;

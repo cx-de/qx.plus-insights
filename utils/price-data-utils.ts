@@ -111,7 +111,6 @@ export const getPeerPrices = async (peerMembers: string[]) => {
   const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(wkns)}&src=peer`;
   const apiData = await fetchFeed(url);
   const data = apiData?.status == 1 ? (apiData.data || []) : [];
-  console.log("getPeerPrices", peerMembers.length, data.length);
   // An empty answer is not cached: off-hours the cache lasts until the next open.
   if (data.length) peerPriceCache.set(wkns, { at: Date.now(), data });
   const merged = await withListPrices(peerMembers, data);

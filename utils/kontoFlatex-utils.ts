@@ -45,7 +45,6 @@ async function flatexResolveAccountId() {
 function getIdFromRow(row:any) {
   const idText = row.querySelector(".C0");
   if (!idText) {
-    console.log("Couldn't scrape the Stock Id from row");
     return "0";
   }
   // textContent fallback: innerText is layout-dependent and returns '' inside a
@@ -56,7 +55,6 @@ function getIdFromRow(row:any) {
 
 // Creating empty rows to fill
 export function createEmptyRowsToFill() {
-  console.log("createEmptyRowsToFill");
   
   const rowsThatNeedExtraData = document.querySelectorAll(
     ".I2.Last.DetailsAvailable:not(.hasExtraData):not(.extraData)"
@@ -74,9 +72,7 @@ export function createEmptyRowsToFill() {
 
 // Adding a third row to the Header with Column Names
 export function addThirdRowHeader(...inputs:any[]) {
-  console.log("addThirdRowHeader 1");
   if (document.querySelector(".extensionRow")) return false;
-  console.log("addThirdRowHeader 2");
   
   const classicViewDataTable = document.querySelector(".DepositStatementTableWidgetArea");
   if (!classicViewDataTable) return false;
@@ -115,7 +111,6 @@ export async function flatexUpdateCustomRowData() {
     const extraDataRow = document.querySelector(".extraData");
     
     if (!extraDataRow) {
-      console.log("No rows available, No Data Needed To Fetch");
       return false;
     }
     
@@ -128,7 +123,6 @@ export async function flatexUpdateCustomRowData() {
       const currentStockRowElement = document.querySelector(".row" + isin);
   
       if (!currentStockRowElement) {
-        console.log("Couldn't find row to update data for...");
         return;
       }
       currentStockRowElement.classList.remove("detailsNotAvailable");
@@ -208,7 +202,6 @@ export function flatexProbeBackedOff(session:any, tokenHash:any, now:number) {
 }
 
 async function syncFlatexUser() {
-  console.log("syncFlatexUser");
   const today = todayIso();
   
   try{
@@ -237,7 +230,7 @@ async function syncFlatexUser() {
       if (sameSession) {
         currentSessionId = flatexUserSession.flatexProbedAccount;
       } else if (flatexProbeBackedOff(flatexUserSession, tokenHash, Date.now())) {
-        console.log('syncFlatexUser probe backed off');
+        // Backed off: no probe this tick, the id stays unknown until the retry window passes.
       } else if(windowId && tokenId){
         currentSessionId = await fetchOverview(tokenId, windowId);
         // Cache the result with its token so an accepted account is picked up on the
@@ -258,8 +251,6 @@ async function syncFlatexUser() {
       currentAccountId = await accountDetect(broker, String(currentSessionId));
       if (currentAccountId) await chrome.storage.local.set({ CUR_FLATEXID: currentAccountId });
       // Purchase dates are cleared on Replace, not on detection: the other account still needs them.
-    } else {
-      console.log('syncFlatexUser not found in cookies');
     }
   }catch (err) {
     /* the next 10 s tick re-probes; the save guard skips while the id is unknown */
@@ -282,7 +273,6 @@ function isOnDashboardPage(){
 
 // Save data on Chrome Storage for the grouped page
 export async function flatexSaveDataToLocalStorage() {
-  console.log("flatexSaveDataToLocalStorage")
   
   try{
     // Before the probe: the daily guard must never leave rows unattributed.
@@ -294,7 +284,6 @@ export async function flatexSaveDataToLocalStorage() {
 
     // Rows with no account_id would merge into the wrong account; one 10s tick is cheaper.
     if (!currentAccountId) {
-      console.log("flatex: account id unknown, skipping save");
       return false;
     }
 
@@ -303,13 +292,11 @@ export async function flatexSaveDataToLocalStorage() {
     const saveAccountId = currentAccountId;
 
     if (isOnDashboardPage()) {
-      console.log("flatexSaveDataToLocalStorage isOnDashboardPage");
       const values = document.querySelectorAll(".DepositAndBalanceOverviewWidget .ValueRows .Value");
       const accountBalance = values.length >= 2
         ? germanToNumer(values[1]?.textContent?.trim().split(' ')[0] || '') : NaN;
       // A half-rendered widget used to overwrite the stored cash with 0 or null.
       if (!Number.isFinite(accountBalance)) {
-        console.log("flatex: cash not readable, skipping save");
         return false;
       }
 
@@ -349,14 +336,12 @@ export async function flatexSaveDataToLocalStorage() {
     }
 
     if (isOnStocksPage()) {
-      console.log("flatexSaveDataToLocalStorage isOnStocksPage");
 
       const stockData = getAllStockData(saveAccountId);
       // Never persist an empty list: getAllStockData() also returns [] while a
       // detail view is open or the table hasn't rendered yet, and getLatestData()
       // would read every missing position as "sold" and drop the whole portfolio.
       if (!stockData.length) {
-        console.log("flatex: no rows scraped, skipping save to avoid wiping KONTO_FLATEX");
         return false;
       }
 
@@ -364,7 +349,6 @@ export async function flatexSaveDataToLocalStorage() {
       await chrome.storage.local.set({
         [`KONTO_FLATEX`]: accountReplaceRows(storedFlatex.KONTO_FLATEX, stockData, broker, saveAccountId)
       });
-      console.log("flatex: Saved Data To Local Storage!");
       await flatexUpdateCustomRowData();
       return false;
     }
@@ -377,10 +361,6 @@ export async function flatexSaveDataToLocalStorage() {
 function parseStockTimestamp(input:any) {
   
   if(input=="-"){ return; }
-  
-  if (!input || typeof input !== 'string') {
-    console.log('parseStockTimestamp Invalid input: must be a non-empty string');
-  }
 
   try{
 
@@ -404,10 +384,7 @@ function parseStockTimestamp(input:any) {
       // Handle "Gestern / HH:MM" format (yesterday's date)
       const [, time] = input.split('/');
       const [hour, minute] = time.trim().split(':').map(Number);
-      if (hour > 23 || minute > 59) {
-        console.log('parseStockTimestamp Invalid time: hours must be 0-23 and minutes 0-59');
-      }
-      
+
       const yesterday = new Date(now);
       yesterday.setDate(now.getDate() - 1); // Use local date, not UTC
       resultDate = new Date(
@@ -431,16 +408,6 @@ function parseStockTimestamp(input:any) {
 
       const fullYear = year < 50 ? 2000 + year : 1900 + year;
       resultDate = new Date(fullYear, month - 1, day, hour, minute);
-      
-      // Validate the date was parsed correctly (e.g., catches Feb 30)
-      if (resultDate.getFullYear() !== fullYear ||
-        resultDate.getMonth() !== month - 1 ||
-        resultDate.getDate() !== day
-      ) {
-        console.log('parseStockTimestamp Invalid date: date does not exist');
-      }
-    } else {
-      console.log('parseStockTimestamp Invalid format: unrecognized timestamp format');
     }
 
     if (!resultDate) return;
@@ -652,7 +619,6 @@ async function flatexMigratePurchaseKeys(stored:any) {
     if (adopt) stored[flatexPurchaseKey(isin, currentAccountId)] = stored[isin];
     delete stored[isin];
   }
-  console.log("flatexMigratePurchaseKeys", legacy.length, adopt ? 'adopted' : 'dropped');
 
   // Persist here, not via the flush: a fully synced user never marks a key dirty, so the
   // flush never runs and this would re-migrate on every 10s tick forever.
@@ -1389,7 +1355,6 @@ function findDashboardTab(ctx:any) {
 
 // Sync QX+ part one: Dashboard for the cash balance. The tab switch is webcore ajax, so the page never reloads.
 export async function flatexOpenDashboard(ctx:any = { doc: document, win: window }) {
-  console.log('flatexOpenDashboard');
   const ready = () => (ctx.doc.querySelectorAll(DASHBOARD_VALUES_SELECTOR).length >= 2 ? true : null);
   if (ready()) return true;
   const tab = findDashboardTab(ctx);
@@ -1400,7 +1365,6 @@ export async function flatexOpenDashboard(ctx:any = { doc: document, win: window
 
 // Sync QX+ part two: "Alle" for every position. Waits on the selected tab too: rows alone may be a filtered view.
 export async function flatexOpenDepotList(ctx:any = { doc: document, win: window }) {
-  console.log('flatexOpenDepotList');
   const ready = () => {
     const tab = findDepotTab(ctx);
     return tab && isSelectedTab(tab) && ctx.doc.querySelectorAll(DEPOT_ROW_SELECTOR).length ? true : null;
@@ -1834,7 +1798,7 @@ async function flatexOpenSyncFrame(): Promise<any> {
     const headers = await flatexProbeFramingHeaders();
     if (headers.blocked) {
       await recordIframeSupport(false, 'xfo_denied');
-      console.log(`[qx:kaufdaten] framing blocked by headers (x-frame-options: ${headers.xfo})`);
+      flatexDebugLog(`framing blocked by headers (x-frame-options: ${headers.xfo})`);
       return { ok: false, reason: 'xfo_denied' };
     }
   }
@@ -1860,7 +1824,7 @@ async function flatexOpenSyncFrame(): Promise<any> {
   // Single exit funnel so no path can forget to persist the reason.
   const fail = async (reason:any, extra?:any) => {
     flatexDebugLog('frame unusable:', reason, extra ?? '');
-    console.log(`[qx:kaufdaten] iframe unavailable (${reason}) — falling back`);
+    flatexDebugLog(`iframe unavailable (${reason}) — falling back`);
     dispose();
     await recordIframeSupport(false, reason);
     return { ok: false, reason };
@@ -1945,8 +1909,8 @@ async function saveDiag(result:any) {
 }
 
 function logSummary(result:any) {
-  console.log(
-    `[qx:kaufdaten] mode=${result.mode} reason=${result.reason ?? 'none'} ` +
+  flatexDebugLog(
+    `mode=${result.mode} reason=${result.reason ?? 'none'} ` +
       `skipped=${result.skipped ?? 'none'} synced=${result.synced} failed=${result.failed} ` +
       `remaining=${result.remaining} aborted=${result.aborted} ` +
       `elapsed=${((result.elapsedMs ?? 0) / 1000).toFixed(1)}s`

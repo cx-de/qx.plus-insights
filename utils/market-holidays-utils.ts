@@ -40,9 +40,8 @@ async function fetchMarketHolidays() {
     const result:any = await response.json().catch(() => /* non-JSON error page, treated as no answer */ null);
     if (!response.ok || result?.success !== true || !Array.isArray(result.data?.holidays)) return null;
     return result.data.holidays.map((row:any) => row?.date).filter((date:any) => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date));
-  } catch (err:any) {
+  } catch {
     /* offline or timed out: the cached list stands in */
-    console.log('fetchMarketHolidays failed:', err?.name || err);
     return null;
   }
 }

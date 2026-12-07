@@ -39,7 +39,6 @@ export async function columnLabelsGet() {
 
 // Empty or default-equal text clears the override, so the column follows the language again.
 export async function columnLabelSave(id:string, label:any, defaultLabel = '') {
-  console.log('columnLabelSave', id);
   const labels = await columnLabelsGet();
   const clean = labelClean(label);
   if (!clean || clean === defaultLabel) delete labels[id];

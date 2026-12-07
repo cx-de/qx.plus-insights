@@ -386,7 +386,6 @@ async function onOpenChange(value:boolean) {
 }
 
 async function dismiss() {
-  console.log('SetupGuideDialog dismiss');
   closedByUser = true;
   open.value = false;
   await chrome.storage.local.set({ TOUR_DISMISSED: true });
@@ -394,7 +393,6 @@ async function dismiss() {
 }
 
 async function loadSample() {
-  console.log('SetupGuideDialog loadSample');
   loadingSample.value = true;
   sampleError.value = false;
   try {
@@ -412,7 +410,6 @@ async function loadSample() {
 
 async function startBroker() {
   const key = view.value;
-  console.log('SetupGuideDialog startBroker', key);
   const { SAMPLE_DATA } = await chrome.storage.local.get('SAMPLE_DATA');
   // The sample has a fake account for this broker; left in, the real login would raise the "new account" prompt.
   if (SAMPLE_DATA) await resetAll();
@@ -429,7 +426,6 @@ async function finish() {
 
 // Same restart Help uses: a fresh 'choose' keeps the dialog open, here straight on the broker list in add mode.
 async function connectAnother() {
-  console.log('SetupGuideDialog connectAnother');
   adding.value = true;
   view.value = 'pick';
   await chrome.storage.local.set({ TOUR: { broker: null, step: 'choose', mode: 'add' } });

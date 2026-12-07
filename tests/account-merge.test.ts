@@ -36,6 +36,7 @@ describe('accountCombineRows', () => {
     expect(row.isCombined).toBe(true);
     expect(row.combined_count).toBe(2);
     expect(row.combined_accounts).toEqual(['A', 'B']);
+    expect(row.combined_keys).toEqual(rows.map(accountRowKey));
   });
 
   it('takes product fields from a child that holds units', () => {

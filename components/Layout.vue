@@ -146,7 +146,6 @@
   });
   
 async function savePortfolioHistory() {
-    console.log("savePortfolioHistory");
     
     const maxDays = 30;
     const history:any = (await storage.getItem('local:portfolio_history')) || [];

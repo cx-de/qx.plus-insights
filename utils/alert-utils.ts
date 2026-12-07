@@ -2,7 +2,7 @@ import { browser, storage } from '#imports';
 import en from '~/entrypoints/home/locales/en.json';
 import de from '~/entrypoints/home/locales/de.json';
 import { escapeHtml, germanToNumer, getApiKey, isApiRateLimited, isCashRow, isDerivativeType, isFeedBlocked, numberToGerman, sendTelegramMessage, unitPriceToGerman } from './helper';
-import { accountKeyOf, accountPositionKey } from './account-utils';
+import { accountCombineRows, accountKeyOf, accountPositionKey } from './account-utils';
 import { PAYOUT_LAG_DAYS, refreshPricesHeadless } from './price-data-utils';
 import { languageGet } from './language-utils';
 
@@ -153,12 +153,27 @@ export function computeGroupTotals(items:any, totalAll:any) {
 // Alerts written before the multi-account key carry no account, so they keep
 // matching on wkn alone rather than going silent.
 export function alertMatchesRow(alert:any, item:any) {
+  // Before the legacy path: a combined alert has no account_id and would otherwise match every account's row.
+  if (alert?.combined) {
+    if (!item?.isCombined || alert.broker !== item.broker) return false;
+    const want = alert.combined_accounts || [];
+    const have = item.combined_accounts || [];
+    return want.length === have.length && want.every((id:any) => have.includes(id));
+  }
   if (!alert?.account_id) return true;
   // A combined row stands for all its accounts, so any child's alert shows on it.
   if (item?.isCombined) {
     return alert.broker === item.broker && (item.combined_accounts || []).includes(alert.account_id);
   }
   return accountKeyOf(item) === accountKeyOf(alert);
+}
+
+// The accounts are fixed at creation; one selling out leaves the rest, so the alert keeps watching what is left.
+export function alertCombinedRow(alert:any, rows:any) {
+  const accounts = alert?.combined_accounts || [];
+  const held = (Array.isArray(rows) ? rows : []).filter((i:any) => i.broker === alert.broker
+    && i.wkn === alert.type_id && i.stock_name === alert.stock_name && accounts.includes(i.account_id));
+  return accountCombineRows(held)[0];
 }
 
 function isConditionSatisfied(current:number, condition:string, target:number) {
@@ -200,7 +215,9 @@ export function evaluateAlerts(alerts:any, mainList:any, listData:any) {
     if (!alert || alert.status === 1) continue;
 
     let item:any;
-    if (alert.type === 'stock') {
+    if (alert.type === 'stock' && alert.combined) {
+      item = alertCombinedRow(alert, rows);
+    } else if (alert.type === 'stock') {
       item = rows.find((i:any) => i.wkn === alert.type_id && i.stock_name === alert.stock_name && alertMatchesRow(alert, i));
     } else if (alert.type === 'total') {
       total ??= sumTotals(rows);
@@ -271,7 +288,6 @@ async function alertCheckPass() {
   // Read last, right before the write, so an alert deleted or edited meanwhile is not fired.
   const alerts:any[] = await storage.getItem('local:ALERTS') || [];
   const matches = evaluateAlerts(alerts, mainList, listData);
-  console.log('runAlertCheck', matches.length);
   if (!matches.length) return;
 
   // Completed before any side effect: a worker killed mid-send must not fire these again.
@@ -354,7 +370,7 @@ function hasPendingAlerts(alerts:any) {
 // Identity plus condition, so an edit that re-arms an alert counts as new while a status flip does not.
 const pendingSignatures = (alerts:any) => new Set((Array.isArray(alerts) ? alerts : [])
   .filter((a:any) => a && a.status !== 1)
-  .map((a:any) => JSON.stringify([a.id, a.type, a.type_id, a.account_id, a.field, a.condition, a.alert_value])));
+  .map((a:any) => JSON.stringify([a.id, a.type, a.type_id, a.account_id, !!a.combined, a.field, a.condition, a.alert_value])));
 
 // True when a create, edit or re-arm left an alert pending that was not pending before.
 export function alertsNewlyPending(oldAlerts:any, newAlerts:any) {
@@ -387,6 +403,5 @@ export async function alertPriceTick() {
   if (Date.now() - last < minutes * 60_000 * 0.9) return false;
   await getApiKey();
   if (isFeedBlocked() || isApiRateLimited()) return false;
-  console.log('alertPriceTick');
   return refreshPricesHeadless({ peers: false });
 }

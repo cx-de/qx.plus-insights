@@ -245,7 +245,6 @@ export async function importAll(file: File) {
 
 // Extension storage only, so content scripts can call it: their localStorage is the broker page's, not ours.
 export async function storageClearKeepPrivate() {
-  console.log('storageClearKeepPrivate');
   const kept = await storage.getItems([...privateKeys, ...keptPreferences] as any);
   const currentSettings: any = await storage.getItem('local:settings');
   // Telegram credentials sit inside settings, not in privateKeys; carry them over as importAll does.
@@ -260,7 +259,6 @@ export async function storageClearKeepPrivate() {
 
 // Back to a fresh install, minus the API key and the user's language and theme; removes loaded sample data.
 export async function resetAll() {
-  console.log('resetAll');
   await storageClearKeepPrivate();
   const keepLocal = ['theme'].map(key => [key, localStorage.getItem(key)]);
   localStorage.clear();

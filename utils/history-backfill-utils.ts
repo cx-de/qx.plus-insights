@@ -137,7 +137,6 @@ async function backfillRun() {
   const before:any = await storage.getItem('local:DAILY_TOTAL') || [];
   const covered:any = await storage.getItem('local:HISTORY_BACKFILL_COVERED') || {};
   const requests:any = backfillRequests(before, mainList, today, covered);
-  console.log('backfillDailyTotals', requests.length);
 
   const closesByKey:any = {};
   let answered = 0;
@@ -147,7 +146,7 @@ async function backfillRun() {
       const ref = queue.shift();
       const url = `${apiBaseUrl}historic?${ref.param}=${encodeURIComponent(ref.id)}&mintime=${unixNoon(ref.from)}&maxtime=${unixNoon(ref.to)}`;
       try {
-        const res = await fetchFeed(url);
+        const res = await fetchFeed(url, undefined, { emptyOnNotFound: true });
         if (res?.status === 1 && Array.isArray(res.data)) {
           const key = closeKey(ref);
           closesByKey[key] = res.data;
@@ -167,7 +166,6 @@ async function backfillRun() {
   const latest:any = await storage.getItem('local:DAILY_TOTAL') || [];
   const merged = mergeBackfill(latest, mainList, closesByKey, today);
   if (merged.length !== latest.length) await storage.setItem('local:DAILY_TOTAL', merged);
-  console.log('backfillDailyTotals added', merged.length - latest.length);
 
   if (answered) await storage.setItem('local:HISTORY_BACKFILL_COVERED', covered);
   // A limit, a dead key or a run where nothing answered: try again on the next open (failed calls are refunded).

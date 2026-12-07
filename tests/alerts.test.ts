@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick } from '@/utils/alert-utils';
+import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow } from '@/utils/alert-utils';
+import { accountCombineRows } from '@/utils/account-utils';
 
 const row = (over: any = {}) => ({
   broker: 'flatex', account_id: '90000001', wkn: 'AAA111', isin: 'DE000AAA1111', stock_name: 'Alpha',
@@ -75,6 +76,38 @@ describe('evaluateAlerts', () => {
     expect(evaluateAlerts([below], [], [])).toEqual([]);
     const listData = [{ id: 'g1', isGroup: true, items: [row({ wkn: 'SOLD00' })] }];
     expect(evaluateAlerts([alert({ type: 'group', type_id: 'g1', field: 'total_value', condition: '<', alert_value: '1' })], [row()], listData)).toEqual([]);
+  });
+});
+
+describe('combined alerts', () => {
+  const lossAlert = (over: any = {}) => alert({
+    field: 'profit_loss_price', condition: '<', alert_value: '0',
+    account_id: '', combined: true, combined_accounts: ['90000001', '90000002'], ...over,
+  });
+  const rows = (a: number, b: number) => [
+    row({ profit_loss_price: a }),
+    row({ account_id: '90000002', profit_loss_price: b }),
+  ];
+
+  it('fires on the summed figure, not on one account', () => {
+    const matches = evaluateAlerts([lossAlert()], rows(-50, 20), []);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].currentValue).toBe(-30);
+    expect(evaluateAlerts([lossAlert()], rows(-50, 80), [])).toEqual([]);
+  });
+
+  it('ignores accounts outside its fixed set and keeps watching after one sells out', () => {
+    const third = row({ account_id: '90000003', profit_loss_price: 500 });
+    expect(evaluateAlerts([lossAlert()], [...rows(-50, 20), third], [])).toHaveLength(1);
+    expect(evaluateAlerts([lossAlert()], [row({ profit_loss_price: -5 })], [])[0].currentValue).toBe(-5);
+  });
+
+  it('shows only on the combined row with the same accounts', () => {
+    const [combined] = accountCombineRows(rows(-50, 20));
+    expect(alertMatchesRow(lossAlert(), combined)).toBe(true);
+    expect(alertMatchesRow(lossAlert(), row())).toBe(false);
+    expect(alertMatchesRow(lossAlert({ combined_accounts: ['90000001'] }), combined)).toBe(false);
+    expect(alertMatchesRow(alert({ account_id: undefined, broker: undefined }), row())).toBe(true);
   });
 });
 
