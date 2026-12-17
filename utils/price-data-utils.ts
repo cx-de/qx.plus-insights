@@ -338,6 +338,8 @@ export const getPriceData = async (forceUpdate = false) => {
     }
 
     let wknApiMap = Object.fromEntries(allApiData.map(product => [product.wkn, product]));
+    // Wikifolio certificates store their ISIN as wkn, but the feed answers with the real WKN.
+    const derivativeIsinMap = Object.fromEntries(allApiData.filter(product => product.isin).map(product => [product.isin, product]));
 
     // Coins are quoted as USD pairs, but justTRADE and every total here are EUR.
     const coinCurrencies = [...new Set(otherItems
@@ -354,6 +356,10 @@ export const getPriceData = async (forceUpdate = false) => {
     // Merge price data into main list
     mainListData = mainListData.map((item:any) => {
       let extraData = item.type === 'stock' ? stockApiMap[item.isin] : wknApiMap[item.wkn];
+      // Keep the stored wkn: it is part of the position key, and the next scrape writes the ISIN back anyway.
+      if (!extraData && item.type !== 'stock' && item.type !== 'crypto' && item.isin && derivativeIsinMap[item.isin]) {
+        extraData = { ...derivativeIsinMap[item.isin], wkn: item.wkn };
+      }
       // A coin answered without a usable bid is no price: marking it 'feed' would lock out the broker price for good.
       if (item.type === 'crypto' && !Number.isFinite(parseFloat(extraData?.bid))) extraData = undefined;
 

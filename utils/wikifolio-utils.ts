@@ -100,11 +100,11 @@ async function wikifolioRunSync(button:any) {
 }
 
 export function addCustomRowHeaderWikifolio() {
-  const table = document.querySelector(".c-r-table__tr.c-r-table__tr--head");
+  const table = document.querySelector(".c-wftrade__table .c-r-table__tr--head");
   if (!table) return;
 
-  // Prevent duplicate insert
-  if (document.querySelector(".custom-extra-row")) return;
+  // Scoped to the thead: position extra rows share the class and would block a header lost to a re-render.
+  if (table.parentNode!.querySelector(".custom-extra-row")) return;
 
   const newRow = document.createElement("tr");
   newRow.className = "custom-extra-row";   // <-- marker to detect later
@@ -119,41 +119,26 @@ export function addCustomRowHeaderWikifolio() {
 
 export async function updateCustomRowDataWikifolio(){
 
-  const result = await chrome.storage.local.get(['MAIN_LIST']) || [];
-  if (!result.MAIN_LIST?.length) return;
+  // React renders the table after the content script starts, so the startup call can miss it.
+  addCustomRowHeaderWikifolio();
 
-  const ownRows = await accountOwnRows(result.MAIN_LIST, broker, currentAccountId);
+  const result = await chrome.storage.local.get(['MAIN_LIST']);
+  const ownRows = await accountOwnRows(result.MAIN_LIST || [], broker, currentAccountId);
 
-    
-  const headers  = document.querySelectorAll(".table-group-row");
-  if (!headers ) return;
-  
-  // Only apply for first 2 headers
-  const targetHeaders = Array.from(headers).slice(0, 2);
-  targetHeaders.forEach(stockHeader => {
-    let row = stockHeader.nextElementSibling;
-    
-    while (row && !row.classList.contains("table-group-row")) {
-      const parentISIN = row.querySelector('.isin')?.textContent.trim();
-      if (parentISIN && !row.nextElementSibling?.classList.contains("custom-extra-row")) {
-        let currentRowData = ownRows.find(item => item.isin === parentISIN);
-
-        if(currentRowData){
-          const extra = document.createElement("tr");
-          extra.className = "c-r-table__tr custom-extra-row";
-          extra.innerHTML = EXTRA_ROW_COLUMNS.map((col, index) => {
-            let colVal = updateColumnValueHtml(currentRowData, col);
-            return `<td class='c-r-table__cell hidden-from-xs u-min-col nowrap ${index===0?'c-r-table__cell--first' : 'text-right'}'>${colVal}</td>`;
-          }).join("");
-          row.parentNode!.insertBefore(extra, row.nextElementSibling);
-        }
-      }
-      // Step over our extra row only when one exists; a blind double hop crashed on the last row and skipped positions without data.
-      let next = row.nextElementSibling;
-      if (next?.classList.contains("custom-extra-row")) next = next.nextElementSibling;
-      row = next;
+  // Like flatex: every position gets a row (dashes until synced), refreshed on each save; other pages' .c-r-table rows stay untouched.
+  document.querySelectorAll(".c-wftrade__table tbody .c-r-table__tr:not(.custom-extra-row):not(.table-group-row)").forEach(row => {
+    const isin = row.querySelector('.isin')?.textContent.trim();
+    if (!isin) return;
+    let extra = row.nextElementSibling;
+    if (!extra?.classList.contains("custom-extra-row")) {
+      extra = document.createElement("tr");
+      extra.className = "c-r-table__tr custom-extra-row";
+      row.parentNode!.insertBefore(extra, row.nextElementSibling);
     }
-  
+    const data = ownRows.find((item:any) => item.isin === isin) || {};
+    extra.innerHTML = EXTRA_ROW_COLUMNS.map((col, index) =>
+      `<td class='c-r-table__cell hidden-from-xs u-min-col nowrap ${index===0?'c-r-table__cell--first' : 'text-right'}'>${updateColumnValueHtml(data, col)}</td>`
+    ).join("");
   });
 }
 
