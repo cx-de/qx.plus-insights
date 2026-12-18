@@ -13,7 +13,7 @@ const arrayKeys = ['local:MAIN_LIST', 'local:LIST_DATA', 'local:ALERTS', 'local:
 // The flatex probe trio stays together: a hash from this device with an account from the file would mislabel positions.
 // PRICES_UPDATED_AT is this device's last pass; a copied stamp would hold back the background alert refresh.
 // HISTORY_BACKFILL_AT and _COVERED likewise: a restored device must fill its own history gaps.
-const privateKeys = ['local:api_key', 'local:api_auth_failed', 'local:api_auth_failed_at', 'local:api_auth_fail_count',
+const privateKeys = ['local:api_key', 'local:api_auth_failed', 'local:api_auth_failed_at', 'local:api_auth_fail_count', 'local:api_auth_reason',
   'local:flatexProbedToken', 'local:flatexProbedTokenHash', 'local:flatexProbedAccount', 'local:flatexProbeFailedAt', 'local:flatexUserSync',
   'local:VERSION_CHECK', 'local:api_rate_limit', 'local:UPDATE_SNOOZE', 'local:VERSION_CHECK_FAIL', 'local:UPDATE_READY', 'local:REOPEN_DASHBOARD', 'local:ACCOUNT_SNOOZE', 'local:FLATEX_SYNC_LOCK',
   'local:ALERT_EVENTS', 'local:LANG', 'local:PRICES_UPDATED_AT', 'local:HISTORY_BACKFILL_AT', 'local:HISTORY_BACKFILL_COVERED',

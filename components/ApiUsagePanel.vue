@@ -145,7 +145,7 @@ import { RefreshCw, KeyRound, WifiOff, Clock, CreditCard, Lock, ExternalLink } f
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
-import { fetchApiUsage, numberToGerman, portalUrl, daysUntilMarketOpen, marketOpenDayName, MARKET_OPEN_HOUR, MARKET_CLOSE_HOUR } from '~/utils/helper';
+import { fetchApiUsage, apiAuthReasonKind, apiAuthReasonText, numberToGerman, portalUrl, daysUntilMarketOpen, marketOpenDayName, MARKET_OPEN_HOUR, MARKET_CLOSE_HOUR } from '~/utils/helper';
 
 const props = defineProps<{ apiKey: string | null }>();
 const emit = defineEmits<{ (e: 'usage', value: any): void }>();
@@ -153,6 +153,7 @@ const { t, locale } = useI18n();
 
 const usage = ref<any>(null);
 const failure = ref<any>(null);
+const failureReason = ref<any>(null);
 const loading = ref(false);
 const updatedAt = ref('');
 
@@ -164,6 +165,9 @@ const EMPTY_STATES: any = {
   offline: { icon: WifiOff, key: 'usage_offline' },
   unavailable: { icon: Clock, key: 'usage_unavailable' },
   invalid_key: { icon: KeyRound, key: 'usage_invalid_key', alert: true },
+  key_expired: { icon: Clock, key: 'usage_key_expired', alert: true, billing: true },
+  key_revoked: { icon: KeyRound, key: 'usage_key_revoked', alert: true },
+  suspended: { icon: Lock, key: 'usage_suspended', alert: true },
   inactive: { icon: CreditCard, key: 'usage_inactive', alert: true, billing: true },
   feed_disabled: { icon: Lock, key: 'usage_feed_disabled', billing: true },
 };
@@ -176,9 +180,13 @@ const emptyState = computed(() => {
   return {
     ...state,
     title: t(`settings_page.${state.key}_title`),
-    description: t(`settings_page.${state.key}_desc`),
+    // The server's reason beats the per-status copy; inactive and feed_disabled keep theirs, they already say it.
+    description: (!state.billing || kind === 'key_expired') && apiAuthReasonText(failureReason.value, t, locale.value) || t(`settings_page.${state.key}_desc`),
   };
 });
+
+// 403 covers several dead-key causes; one without a known code gets the generic copy, not "upgrade your plan".
+const REASON_STATES: any = { expired: 'key_expired', revoked: 'key_revoked', suspended: 'suspended', plan: 'feed_disabled', invalid: 'invalid_key' };
 
 // A null key means Settings is still reading storage: same skeleton as a fetch.
 const pending = computed(() => props.apiKey === null || (loading.value && !usage.value));
@@ -199,10 +207,12 @@ const load = async () => {
 
   usage.value = null;
   emit('usage', null);
+  failureReason.value = result?.reason ?? null;
+  const kind = apiAuthReasonKind(failureReason.value);
   if (result === null) failure.value = 'offline';
   else if (result.error === 401) failure.value = 'invalid_key';
   else if (result.error === 402) failure.value = 'inactive';
-  else if (result.error === 403) failure.value = 'feed_disabled';
+  else if (result.error === 403) failure.value = REASON_STATES[kind] || 'invalid_key';
   // 404/5xx/429 say nothing about the key, and prices keep flowing through their own endpoints.
   else failure.value = 'unavailable';
 };
@@ -274,6 +284,7 @@ const serviceStatus = computed(() => {
 watch(() => props.apiKey, (key) => {
   usage.value = null;
   failure.value = null;
+  failureReason.value = null;
   emit('usage', null);
   if (key) load();
 }, { immediate: true });

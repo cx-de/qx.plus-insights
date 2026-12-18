@@ -165,7 +165,7 @@ import { Input } from '~/components/ui/input';
 import { Switch } from '~/components/ui/switch';
 import { Checkbox } from '~/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '~/components/ui/dialog';
-import { apiAuthFailed, apiKey, buildSupportForm, getApiKey, sendSupportMessage, sleep, supportFormDefaults } from '~/utils/helper';
+import { apiAuthFailed, apiAuthReason, apiAuthReasonKind, apiKey, buildSupportForm, getApiKey, sendSupportMessage, sleep, supportFormDefaults } from '~/utils/helper';
 
 const { t, locale } = useI18n();
 
@@ -236,8 +236,8 @@ let captureRun = 0;
 let returnFromCapture = false;
 const instantDialog = ref(false);
 let drawing: any = null;
-// Must match sendSupportMessage: a dead key is not sent, so the user needs name/email to be reachable.
-const hasValidKey = computed(() => !!apiKey.value && !apiAuthFailed.value);
+// The key is always sent; expired or revoked still names its account, but an unknown or unexplained rejection needs name/email.
+const hasValidKey = computed(() => !!apiKey.value && (!apiAuthFailed.value || !['', 'invalid'].includes(apiAuthReasonKind(apiAuthReason.value))));
 // A batch promo key works for prices but belongs to no account, so the server still needs name and email.
 const contactRequired = ref(false);
 const askContact = computed(() => !hasValidKey.value || contactRequired.value);

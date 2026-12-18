@@ -34,6 +34,8 @@ async function mountApp() {
     /* storage failed: mounting in the default language beats a blank dashboard */
     console.error('mountApp error:', err);
   }
+  // Before isReady the route is '/' (a reload on Settings flashed the setup guide); a failed first route still mounts.
+  await router.isReady().catch((err) => { console.error('mountApp router error:', err); });
   app.mount('#app');
 }
 

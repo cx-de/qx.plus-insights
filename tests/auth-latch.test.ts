@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { getApiKey, setApiAuthFailed, fetchFeed, apiKey, apiAuthFailed,
-  apiRateLimit, isApiRateLimited, apiRateLimitResumeTime } from '@/utils/helper';
+import { getApiKey, setApiAuthFailed, fetchFeed, fetchApiUsage, sendTestApi, buildSupportForm, apiKey, apiAuthFailed, apiAuthReason,
+  apiRateLimit, isApiRateLimited, apiRateLimitResumeTime, apiAuthReasonText, apiAuthReasonNeedsBilling } from '@/utils/helper';
 
 const NOW = new Date('2026-09-24T10:00:00Z').getTime();
 const FEED_URL = 'https://api.qx.plus/v1/feed/price?wkn=X';
@@ -25,7 +25,9 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
   apiKey.value = 'secret';
   apiAuthFailed.value = false;
+  apiAuthReason.value = null;
   apiRateLimit.value = null;
+  vi.spyOn(browser.runtime, 'getManifest').mockReturnValue({ version: '2.12.9' } as any);
 });
 
 afterEach(() => {
@@ -242,5 +244,127 @@ describe('getApiKey cooldown', () => {
     await getApiKey(true);
     expect(apiAuthFailed.value).toBe(true);
     expect(await storage.getItem('local:api_auth_failed_at')).toBe(later);
+  });
+});
+
+describe('rejection reason', () => {
+  const EXPIRED = { success: false, error: 'key_expired', expired_at: '2026-09-20T23:59:59+02:00', message: 'This API key has expired.' };
+  const reply = (code: number, body: any) => async () => new Response(JSON.stringify(body), { status: code });
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  it('stores code and expiry when validate answers 403 key_expired', async () => {
+    stubFetch(403, reply(403, EXPIRED));
+    await fetchFeed(FEED_URL);
+    expect(apiAuthFailed.value).toBe(true);
+    const stored: any = await storage.getItem('local:api_auth_reason');
+    expect(stored).toEqual({ status: 403, code: 'key_expired', expired_at: '2026-09-20T23:59:59+02:00', message: 'This API key has expired.', at: NOW });
+    expect(apiAuthReason.value).toEqual(stored);
+  });
+
+  it('derives the code when the body has none', async () => {
+    stubFetch(401, reply(401, { message: 'Invalid API key.' }));
+    await fetchFeed(FEED_URL);
+    expect((await storage.getItem('local:api_auth_reason') as any).code).toBe('invalid_key');
+
+    stubFetch(403, reply(403, { success: false, message: 'This account is suspended. Please contact support.' }));
+    await setApiAuthFailed(false);
+    await fetchFeed(FEED_URL);
+    expect((await storage.getItem('local:api_auth_reason') as any).code).toBe('suspended');
+  });
+
+  it('records a 402 without latching the key dead', async () => {
+    const feed = vi.fn(async () => new Response(JSON.stringify({ success: false, message: 'Your subscription is inactive.' }), { status: 402 }));
+    vi.stubGlobal('fetch', feed);
+    expect(await fetchFeed(FEED_URL)).toBeNull();
+    expect(apiAuthFailed.value).toBe(false);
+    // A 402 without a code is a plan that is off, not a payment that failed.
+    expect((await storage.getItem('local:api_auth_reason') as any)).toMatchObject({ status: 402, code: 'inactive' });
+
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ success: false, error: 'payment_failed', message: 'Payment failed.' }), { status: 402 })));
+    await fetchFeed(FEED_URL);
+    expect((await storage.getItem('local:api_auth_reason') as any)).toMatchObject({ status: 402, code: 'payment_failed' });
+  });
+
+  it('replaces a stale 402 reason when a latched key gets a 403 and the probe has no verdict', async () => {
+    apiAuthFailed.value = true;
+    await storage.setItem('local:api_auth_failed', true);
+    apiAuthReason.value = { status: 402, code: 'payment_failed', expired_at: null, message: '', at: NOW };
+    vi.stubGlobal('fetch', vi.fn(async (url: any) => {
+      if (String(url).endsWith('/validate')) throw new TypeError('network down');
+      return new Response(JSON.stringify({ success: false, error: 'key_revoked', message: 'This API key has been revoked.' }), { status: 403 });
+    }));
+    await fetchFeed(FEED_URL);
+    expect((await storage.getItem('local:api_auth_reason') as any)).toMatchObject({ status: 403, code: 'key_revoked' });
+  });
+
+  it('clears the reason once the key validates again', async () => {
+    await storage.setItem('local:api_key', 'secret');
+    await storage.setItem('local:api_auth_failed', true);
+    await storage.setItem('local:api_auth_fail_count', 1);
+    await storage.setItem('local:api_auth_failed_at', NOW);
+    await storage.setItem('local:api_auth_reason', { status: 403, code: 'key_revoked', expired_at: null, message: '', at: NOW });
+    stubFetch(200, status(200));
+    vi.setSystemTime(NOW + 5 * 60_000);
+    await getApiKey(true);
+    expect(apiAuthFailed.value).toBe(false);
+    expect(apiAuthReason.value).toBeNull();
+    expect(await storage.getItem('local:api_auth_reason')).toBeNull();
+  });
+
+  it('clears the reason when a new key is saved', async () => {
+    await storage.setItem('local:api_auth_reason', { status: 401, code: 'invalid_key', expired_at: null, message: '', at: NOW });
+    apiAuthReason.value = await storage.getItem('local:api_auth_reason');
+    await setApiAuthFailed(false);
+    expect(apiAuthReason.value).toBeNull();
+    expect(await storage.getItem('local:api_auth_reason')).toBeNull();
+  });
+
+  it('keeps only the path of a failed feed call for support, never its query', async () => {
+    stubFetch(500, status(200));
+    await fetchFeed('https://api.qx.plus/v1/feed/price?wkn=SECRETHOLDING');
+    const diagnostics = JSON.parse(String(buildSupportForm({ message: 'm', page_url: '#/', client_version: '2.12.9', locale: 'en' }, null).get('diagnostics')));
+    expect(diagnostics.last_feed_error).toMatchObject({ status: 500, path: '/v1/feed/price' });
+    expect(JSON.stringify(diagnostics)).not.toContain('SECRETHOLDING');
+  });
+});
+
+describe('apiAuthReasonText', () => {
+  const t = (k: string, p?: any) => (p?.date ? `${k} ${p.date}` : k);
+  it('shows the expiry as the Berlin day it ended, whatever the user\'s zone', () => {
+    // 23:59:59 Berlin on 17 Dec is already 18 Dec in Asia; the key still ended on the 17th.
+    const text = apiAuthReasonText({ code: 'key_expired', expired_at: '2026-12-17T22:59:59+00:00' }, t, 'en-GB');
+    expect(text).toContain('17 Dec 2026');
+    expect(text).toContain('key_reason_expired_hint');
+  });
+  it('words an inactive plan without claiming a failed payment, and sends it to billing', () => {
+    expect(apiAuthReasonText({ code: 'inactive' }, t, 'en-GB')).toBe('key_reason_inactive key_reason_inactive_hint');
+    expect(apiAuthReasonNeedsBilling({ code: 'inactive' })).toBe(true);
+  });
+  it('is empty for an unknown code, so the caller keeps its generic copy', () => {
+    expect(apiAuthReasonText({ code: 'something_new' }, t, 'en-GB')).toBe('');
+  });
+});
+
+describe('X-Client-Version', () => {
+  it('goes with feed, validate and usage calls', async () => {
+    const spy = vi.fn(async (_url: string, _init: any) => new Response(JSON.stringify({ success: true, data: {} }), { status: 200 }));
+    vi.stubGlobal('fetch', spy);
+    await fetchFeed(FEED_URL);
+    await sendTestApi('secret');
+    await fetchApiUsage('secret');
+    expect(spy).toHaveBeenCalledTimes(3);
+    for (const [, init] of spy.mock.calls) expect(init.headers['X-Client-Version']).toBe('2.12.9');
+  });
+
+  it('goes with the probe that confirms a rejection', async () => {
+    const probe = stubFetch(401, status(401));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await fetchFeed(FEED_URL);
+    expect(probe).toHaveBeenCalledTimes(1);
+    const validateCall = (fetch as any).mock.calls.find(([url]: any) => String(url).endsWith('/validate'));
+    expect(validateCall[1].headers['X-Client-Version']).toBe('2.12.9');
   });
 });

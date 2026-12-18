@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { apiAuthFailed, apiKey, buildSupportForm, sendSupportMessage, supportFormDefaults } from '@/utils/helper';
+import { apiAuthFailed, apiAuthReason, apiKey, buildSupportForm, sendSupportMessage, supportFormDefaults } from '@/utils/helper';
 
 const json = (body: any, status = 200) => new Response(JSON.stringify(body), { status });
 
@@ -12,6 +12,7 @@ const stubFetch = (response: () => Promise<Response>) => {
 beforeEach(() => {
   apiKey.value = '';
   apiAuthFailed.value = false;
+  apiAuthReason.value = null;
 });
 
 afterEach(() => {
@@ -62,6 +63,40 @@ describe('buildSupportForm', () => {
   });
 });
 
+describe('support diagnostics', () => {
+  const diagnostics = (form: FormData) => JSON.parse(String(form.get('diagnostics')));
+
+  it('reports no key and no errors on a fresh install', () => {
+    expect(diagnostics(buildSupportForm(fields, null))).toEqual({
+      key_state: 'none', last_error: null, last_feed_error: null, client_version: '1.2.3',
+    });
+  });
+
+  it('carries the stored rejection reason but never the key or the server message', () => {
+    apiKey.value = 'qxp_secret_key';
+    apiAuthFailed.value = true;
+    apiAuthReason.value = { status: 403, code: 'key_expired', expired_at: '2026-12-01T23:59:59+01:00', message: 'Your trial has ended.', at: Date.UTC(2026, 11, 2, 8) };
+
+    const form = buildSupportForm(fields, null);
+    const raw = String(form.get('diagnostics'));
+
+    expect(diagnostics(form)).toEqual({
+      key_state: 'rejected',
+      last_error: { status: 403, code: 'key_expired', expired_at: '2026-12-01T23:59:59+01:00', at: '2026-12-02T08:00:00.000Z' },
+      last_feed_error: null,
+      client_version: '1.2.3',
+    });
+    expect(raw).not.toContain('qxp_');
+    expect(raw).not.toContain('trial has ended');
+    expect(raw.length).toBeLessThan(2000);
+  });
+
+  it('says ok for a working key', () => {
+    apiKey.value = 'qxp_live';
+    expect(diagnostics(buildSupportForm(fields, null)).key_state).toBe('ok');
+  });
+});
+
 describe('sendSupportMessage', () => {
   it('posts next to the feed base and returns the reference', async () => {
     const spy = stubFetch(async () => json({ status: '1', message: '', responseValue: { reference: 'QX-261008-ABCD' } }));
@@ -84,13 +119,13 @@ describe('sendSupportMessage', () => {
     expect(spy.mock.calls[1]![1].headers['X-Api-Key']).toBe('qxp_secret');
   });
 
-  it('drops a key that is latched as failed', async () => {
+  it('still sends a key that is latched as failed, so support can see which key broke', async () => {
     const spy = stubFetch(async () => json({ status: '1', responseValue: { reference: 'R' } }));
 
     apiKey.value = 'qxp_dead';
     apiAuthFailed.value = true;
     await sendSupportMessage(new FormData());
-    expect(spy.mock.calls[0]![1].headers['X-Api-Key']).toBeUndefined();
+    expect(spy.mock.calls[0]![1].headers['X-Api-Key']).toBe('qxp_dead');
   });
 
   it('passes validation errors and status through', async () => {

@@ -1,5 +1,5 @@
 import { ref } from 'vue';
-import { storage } from '#imports';
+import { browser, storage } from '#imports';
 import {useI18n} from "vue-i18n";
 import { API_BASE_URL, PORTAL_URL } from './constants';
 import { isMarketHoliday } from './market-holidays-utils';
@@ -8,6 +8,8 @@ export const apiBaseUrl = API_BASE_URL;
 export const portalUrl = PORTAL_URL;
 export const apiKey = ref('');
 export const apiAuthFailed = ref(false);
+// Why the key was last refused, so the UI and support can say more than "not accepted".
+export const apiAuthReason = ref<any>(null);
 export const apiKeyLoaded = ref(false);
 export const apiRateLimit = ref<any>(null);
 
@@ -20,6 +22,7 @@ export const getApiKey = async (force = false) => {
   }
   // Re-read every call: another context may have latched the key dead since we last looked.
   apiAuthFailed.value = (await storage.getItem('local:api_auth_failed')) === true
+  apiAuthReason.value = await storage.getItem('local:api_auth_reason') ?? null;
   // A latch that never re-checks turned one night-time 401 into a dead dashboard every morning.
   if (apiAuthFailed.value && apiKey.value && await authCooldownPassed()) await confirmApiAuthFailed();
   // Shared across windows: a limit hit in the popup must also hold back the dashboard.
@@ -38,8 +41,58 @@ export const setApiAuthFailed = async (failed:any) => {
     await storage.setItem('local:api_auth_failed_at', Date.now());
   } else {
     await storage.setItem('local:api_auth_fail_count', 0);
+    // An accepted or replaced key makes the old reason a lie; a 402 is stored again by the caller.
+    await setApiAuthReason(null);
   }
 }
+
+const setApiAuthReason = async (reason:any) => {
+  apiAuthReason.value = reason;
+  if (reason) await storage.setItem('local:api_auth_reason', reason);
+  else await storage.removeItem('local:api_auth_reason');
+}
+
+const parseJson = (text:any) => { try { return JSON.parse(text); } catch { /* WAF/CDN page, not an API reply */ return null; } };
+
+// 401, 402 and a suspended account's 403 come without an error code; a non-JSON 403 is a proxy page and says nothing.
+const authReasonFrom = (status:number, body:any) => ({
+  status,
+  code: typeof body?.error === 'string' && body.error ? body.error.slice(0, 40)
+    : status === 401 ? 'invalid_key' : status === 402 ? 'inactive' : body && typeof body === 'object' ? 'suspended' : 'unknown',
+  expired_at: typeof body?.expired_at === 'string' ? body.expired_at.slice(0, 40) : null,
+  message: typeof body?.message === 'string' ? body.message.slice(0, 300) : '',
+  at: Date.now(),
+});
+
+// Locale key stem per code; anything unlisted keeps the generic rejected-key copy.
+const AUTH_REASON_KINDS:any = {
+  invalid_key: 'invalid', unauthorized: 'invalid', key_expired: 'expired', key_revoked: 'revoked', key_converted: 'revoked',
+  suspended: 'suspended', payment_failed: 'payment', inactive: 'inactive', plan_not_allowed: 'plan',
+};
+export const apiAuthReasonKind = (reason:any) => AUTH_REASON_KINDS[reason?.code] || '';
+
+// Sentence plus what to do next, or '' when the reason is unknown and the caller shows its generic copy.
+export const apiAuthReasonText = (reason:any, t:any, locale:string) => {
+  const kind = apiAuthReasonKind(reason);
+  if (!kind) return '';
+  const at = reason?.expired_at ? new Date(reason.expired_at) : null;
+  // Keys expire at the end of a Berlin day: shown in the user's zone, 23:59 Berlin would read as the next day further east.
+  const date = at && !Number.isNaN(at.getTime()) ? at.toLocaleDateString(locale, { dateStyle: 'medium', timeZone: 'Europe/Berlin' }) : '';
+  const sentence = kind === 'expired' && !date ? t('key_reason_expired_undated') : t(`key_reason_${kind}`, { date });
+  return `${sentence} ${t(`key_reason_${kind}_hint`)}`;
+}
+
+// Billing fixes these; the others need a new key or support.
+export const apiAuthReasonNeedsBilling = (reason:any) => ['expired', 'payment', 'inactive', 'plan'].includes(apiAuthReasonKind(reason));
+
+// Lets the server log tell an outdated build apart from a dead key.
+const clientVersion = () => {
+  try { return browser.runtime.getManifest()?.version ?? ''; } catch { /* orphaned after an extension reload; the header is optional */ return ''; }
+};
+const keyHeaders = (key:any) => ({ 'X-Api-Key': key, 'X-Client-Version': clientVersion() });
+
+// Last non-auth feed failure, in memory only: status and path, never the query, which holds the holdings.
+let lastFeedError:any = null;
 
 const AUTH_COOLDOWN_MINUTES = [5, 15, 30, 60];
 
@@ -51,17 +104,20 @@ const authCooldownPassed = async () => {
   return Date.now() - failedAt >= minutes * 60_000;
 }
 
-// true = rejected, false = accepted, null = no verdict; unlike sendTestApi, offline must not count as either.
-const probeKeyRejected = async () => {
+// rejected: true/false, null = no verdict; unlike sendTestApi, offline must not count as either.
+const probeKey = async () => {
   try {
     // Page mounts await getApiKey, so a hung probe would freeze the dashboard.
     // /validate is DB-only: /price 403s outside service hours, which latched good keys dead overnight.
-    const res = await fetch(`${apiBaseUrl}validate`, { headers: { 'X-Api-Key': apiKey.value }, signal: AbortSignal.timeout(10_000) });
-    return res.status === 401 || res.status === 403;
+    const res = await fetch(`${apiBaseUrl}validate`, { headers: keyHeaders(apiKey.value), signal: AbortSignal.timeout(10_000) });
+    const rejected = res.status === 401 || res.status === 403;
+    // 402 stays a live key, as before, but its reason is still kept for the banner and support.
+    const reason = rejected || res.status === 402 ? authReasonFrom(res.status, parseJson(await res.text().catch(() => /* reason is optional */ ''))) : null;
+    return { rejected, reason };
   } catch (err) {
     /* offline or timed out says nothing about the key, so the caller keeps its state */
-    console.error('probeKeyRejected error:', err);
-    return null;
+    console.error('probeKey error:', err);
+    return { rejected: null, reason: null };
   }
 }
 
@@ -71,13 +127,14 @@ let authProbe:any = null;
 const confirmApiAuthFailed = async () => {
   if (!authProbe) {
     authProbe = (async () => {
-      const rejected = await probeKeyRejected();
+      const { rejected, reason } = await probeKey();
       if (rejected === null) {
         // No verdict: keep the current state, but restart the wait so the next check isn't instant.
         if (apiAuthFailed.value) await storage.setItem('local:api_auth_failed_at', Date.now());
         return apiAuthFailed.value;
       }
       await setApiAuthFailed(rejected);
+      if (reason) await setApiAuthReason(reason);
       return rejected;
     })().finally(() => { authProbe = null; });
   }
@@ -93,7 +150,7 @@ export const fetchFeed = async (url:any, signal?:any, opts:any = {}) => {
   if (isApiRateLimited()) return null;
 
   // Header, never ?apikey=: a query string lands in server and proxy access logs, and the API rejects it.
-  const init:any = { headers: { 'X-Api-Key': apiKey.value } };
+  const init:any = { headers: keyHeaders(apiKey.value) };
   if (signal) init.signal = signal;
   const res = await fetch(url, init);
 
@@ -112,6 +169,8 @@ export const fetchFeed = async (url:any, signal?:any, opts:any = {}) => {
     // One 401/403 can be a server blip; a second request decides before prices stop.
     const rejected = await confirmApiAuthFailed();
     if (!rejected) console.error('fetchFeed transient auth error:', res.status);
+    // A probe without a verdict: this reply beats no reason and a stale 402, which never latches the key itself.
+    else if (!apiAuthReason.value || apiAuthReason.value.status !== res.status) await setApiAuthReason(authReasonFrom(res.status, parseJson(body)));
     return null;
   }
 
@@ -125,10 +184,14 @@ export const fetchFeed = async (url:any, signal?:any, opts:any = {}) => {
     if (opts.emptyOnNotFound && res.status === 404 && body?.error === 'not_found') {
       return { status: 1, data: [] };
     }
+    if (res.status === 402) await setApiAuthReason(authReasonFrom(402, body));
+    else lastFeedError = { status: res.status, path: feedPath(url).slice(0, 100), at: Date.now() };
     console.error('fetchFeed non-OK:', res.status, feedPath(url));
     return null;
   }
 
+  // A paid-up subscription serves again, so the payment notice must go.
+  if (apiAuthReason.value?.status === 402) await setApiAuthReason(null);
   const data = await res.json();
   // Checked on 200 too: the limit reply's status code is not guaranteed to be 429.
   if (isLimitReply(data)) {
@@ -351,7 +414,7 @@ export const sendTestApi = async (token:any) => {
   try {
     // /validate checks the key in the DB only: no quota spent, no service-window 403 at night.
     const response = await fetch(`${apiBaseUrl}validate`, {
-      headers: { 'X-Api-Key': token },
+      headers: keyHeaders(token),
       signal: AbortSignal.timeout(10_000),
     });
 
@@ -372,13 +435,14 @@ export const sendTestApi = async (token:any) => {
 export const fetchApiUsage = async (token:any) => {
   try {
     const response = await fetch(`${apiBaseUrl}usage`, {
-      headers: { 'X-Api-Key': token },
+      headers: keyHeaders(token),
       signal: AbortSignal.timeout(10_000),
     });
     const result:any = await response.json().catch(() => null);
 
     if (!response.ok || result?.success !== true) {
-      return { error: response.status, message: result?.message || '' };
+      const auth = [401, 402, 403].includes(response.status);
+      return { error: response.status, message: result?.message || '', reason: auth ? authReasonFrom(response.status, result) : null };
     }
     return result.data;
   } catch (error) {
@@ -400,15 +464,28 @@ export const buildSupportForm = (fields:any, screenshot:Blob|null) => {
   form.append('locale', fields.locale);
   if (fields.name !== undefined) form.append('name', fields.name);
   if (fields.email !== undefined) form.append('email', fields.email);
+  form.append('diagnostics', supportDiagnostics(fields.client_version));
   if (screenshot) form.append('screenshot', screenshot, 'screenshot.jpg');
   return form;
+};
+
+// Key state for the ticket, bounded well under the server's 2000 chars: no key, no message text, no holdings.
+const supportDiagnostics = (version:any) => {
+  const reason = apiAuthReason.value;
+  const iso = (at:any) => (Number.isFinite(at) ? new Date(at).toISOString() : null);
+  return JSON.stringify({
+    key_state: !apiKey.value ? 'none' : apiAuthFailed.value ? 'rejected' : 'ok',
+    last_error: reason ? { status: reason.status, code: reason.code, expired_at: reason.expired_at ?? null, at: iso(reason.at) } : null,
+    last_feed_error: lastFeedError ? { status: lastFeedError.status, path: lastFeedError.path, at: iso(lastFeedError.at) } : null,
+    client_version: String(version ?? clientVersion()).slice(0, 40),
+  });
 };
 
 export const sendSupportMessage = async (form:any) => {
   try {
     const headers:any = { Accept: 'application/json' };
-    // A latched-dead key would get the message rejected; send anonymously instead.
-    if (apiKey.value && !apiAuthFailed.value) headers['X-Api-Key'] = apiKey.value;
+    // Sent even when latched dead: the server still links an expired or revoked key's ticket, and support sees which key failed.
+    if (apiKey.value) headers['X-Api-Key'] = apiKey.value;
     const response = await fetch(new URL('../support/extension', apiBaseUrl).toString(), {
       method: 'POST',
       headers,
