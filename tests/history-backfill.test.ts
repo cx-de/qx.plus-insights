@@ -67,6 +67,7 @@ describe('backfillDailyTotals', () => {
     ? new Response(JSON.stringify({ success: true, data: usage })) : feed(url, init)));
   const closesOf = (...rows: any[]) => new Response(JSON.stringify({ status: 1, data: rows.map(([date, close]) => ({ date, close })) }));
   const idOf = (url: any) => new URL(String(url)).searchParams.get('isin') || new URL(String(url)).searchParams.get('wkn');
+  const rangeOf = (url: any) => ['mintime', 'maxtime'].map((bound) => new Date(Number(new URL(String(url)).searchParams.get(bound)) * 1000).toISOString().slice(0, 10));
   const daily = async () => await storage.getItem('local:DAILY_TOTAL') as any[];
 
   beforeEach(() => {
@@ -99,8 +100,7 @@ describe('backfillDailyTotals', () => {
     const url = new URL(String((fetchMock.mock.calls[0] as any)[0]));
     expect(url.pathname.endsWith('/historic')).toBe(true);
     expect(url.searchParams.get('isin')).toBe('DE0000000001');
-    expect(Number(url.searchParams.get('mintime'))).toBe(Date.parse('2026-11-20T12:00:00Z') / 1000);
-    expect(Number(url.searchParams.get('maxtime'))).toBe(Date.parse('2026-11-26T12:00:00Z') / 1000);
+    expect(rangeOf(url)).toEqual(['2026-01-01', '2026-11-27']);
 
     const daily:any = await storage.getItem('local:DAILY_TOTAL');
     expect(daily.map((entry:any) => entry.date)).toEqual(['2026-11-23', '2026-11-27']);
@@ -120,10 +120,11 @@ describe('backfillDailyTotals', () => {
     vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
     await backfillDailyTotals();
 
-    // The next day only the 30th is new; the 24th is not asked for again.
+    // Only the 30th is new; a third run the same day has nothing left to ask for.
+    await storage.removeItem('local:HISTORY_BACKFILL_AT');
+    await backfillDailyTotals();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const second = new URL(String((fetchMock.mock.calls[1] as any)[0]));
-    expect(Number(second.searchParams.get('mintime'))).toBe(Date.parse('2026-11-30T12:00:00Z') / 1000);
+    expect(rangeOf((fetchMock.mock.calls[1] as any)[0])).toEqual(['2026-01-01', '2026-11-30']);
     expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-20', to: '2026-11-30' } });
   });
 
@@ -139,18 +140,16 @@ describe('backfillDailyTotals', () => {
     await backfillDailyTotals();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const first = new URL(String((fetchMock.mock.calls[0] as any)[0]));
-    expect(first.searchParams.get('mintime')).toBe(first.searchParams.get('maxtime'));
+    expect(rangeOf((fetchMock.mock.calls[0] as any)[0])).toEqual(['2026-01-01', '2026-11-27']);
     expect(await storage.getItem('local:HISTORY_BACKFILL_AT')).toBe(TODAY);
-    expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-24', to: '2026-11-24' } });
+    expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-24', to: '2026-11-27' } });
     expect(errors).not.toHaveBeenCalled();
 
-    // The next day only the 30th is asked for; the 24th never again.
+    // The next day only the 30th is still open.
     vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
     await backfillDailyTotals();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    const second = new URL(String((fetchMock.mock.calls[1] as any)[0]));
-    expect(Number(second.searchParams.get('mintime'))).toBe(Date.parse('2026-11-30T12:00:00Z') / 1000);
+    expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-11-24', to: '2026-11-30' } });
   });
 
   it('retries on the next open when every request failed', async () => {
@@ -189,10 +188,23 @@ describe('backfillDailyTotals', () => {
       vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
       await backfillDailyTotals();
       expect((await daily())[0]).toMatchObject({ date: '2026-11-23', total: 210 });
-      // The first product is only asked for the new day.
-      const again = feed.mock.calls.filter(([url]) => idOf(url) === 'DE0000000001').map(([url]) => new URL(String(url)).searchParams.get('mintime'));
-      expect(again[1]).toBe(String(Date.parse('2026-11-27T12:00:00Z') / 1000));
+      // The first product is asked once more, for the new day.
+      const again = feed.mock.calls.filter(([url]) => idOf(url) === 'DE0000000001').map(([url]) => rangeOf(url));
+      expect(again).toEqual([['2026-01-01', '2026-11-27'], ['2026-01-01', '2026-11-30']]);
       expect(await storage.getItem('local:HISTORY_BACKFILL_PENDING')).toBeNull();
+    });
+
+    it('never pays again for an answered product while another one keeps failing', async () => {
+      const feed = vi.fn(async (url: any) => (idOf(url) === 'DE0000000001' ? closesOf(['2026-11-23', 11]) : new Response('{}', { status: 502 })));
+      stubFeed(feed);
+      for (const day of ['2026-11-30', '2026-12-01', '2026-12-02']) {
+        vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+        // The dashboard saves a snapshot on every day it is opened.
+        await storage.setItem('local:DAILY_TOTAL', [...await daily(), { date: day, total: 1, accounts: {} }]);
+        await backfillDailyTotals();
+      }
+      expect(feed.mock.calls.filter(([url]) => idOf(url) === 'DE0000000001')).toHaveLength(1);
+      expect((await daily())[0]).toMatchObject({ date: '2026-11-23', total: 610 });
     });
 
     it('still fills days on which the failed product was not held yet', async () => {
@@ -236,6 +248,107 @@ describe('backfillDailyTotals', () => {
       await backfillDailyTotals();
       expect(feed).not.toHaveBeenCalled();
       expect(await storage.getItem('local:HISTORY_BACKFILL_AT')).toBeNull();
+    });
+  });
+
+  describe('purchase date privacy', () => {
+    const inMarch = { ...share, purchase_dates: ['2026-03-02'], purchase_date: '2026-03-02' };
+    const other = { ...share, isin: 'DE0000000002', wkn: 'CCCCCC', purchase_dates: ['2026-01-14'], purchase_date: '2026-01-14' };
+    // Answers every weekday of the asked range, like the real feed.
+    const fullFeed = () => vi.fn(async (url: any) => {
+      const [from, to] = rangeOf(url);
+      const rows: any[] = [];
+      for (let ms = Date.parse(`${from}T12:00:00Z`); ms <= Date.parse(`${to}T12:00:00Z`); ms += 86_400_000) {
+        if (![0, 6].includes(new Date(ms).getUTCDay())) rows.push([new Date(ms).toISOString().slice(0, 10), 10]);
+      }
+      return closesOf(...rows);
+    });
+    const nextDay = () => vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+
+    it('hides the buy date on a fresh install and drops the days before it', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      const saved = vi.spyOn(storage, 'setItem');
+      await storage.setItem('local:MAIN_LIST', [inMarch]);
+      await backfillDailyTotals();
+
+      expect(feed.mock.calls.map(([url]) => rangeOf(url))).toEqual([['2026-01-01', '2026-11-27']]);
+      expect((await daily())[0]).toMatchObject({ date: '2026-03-02', total: 100 });
+      const pending: any = saved.mock.calls.find(([key]) => key === 'local:HISTORY_BACKFILL_PENDING')?.[1];
+      expect(pending.closes['isin:DE0000000001'].rows[0].date).toBe('2026-03-02');
+    });
+
+    it('sends only the year for a purchase in an earlier year', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      await storage.setItem('local:MAIN_LIST', [{ ...share, purchase_dates: ['2024-06-12'], purchase_date: '2024-06-12' }]);
+      await backfillDailyTotals();
+      expect(feed.mock.calls.map(([url]) => rangeOf(url))).toEqual([['2024-01-01', '2026-11-27']]);
+    });
+
+    it('does not reveal the buy date of A when an older B is added', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      await storage.setItem('local:MAIN_LIST', [inMarch]);
+      await backfillDailyTotals();
+      nextDay();
+      await storage.setItem('local:MAIN_LIST', [inMarch, other]);
+      await backfillDailyTotals();
+
+      const asked = feed.mock.calls.filter(([url]) => idOf(url) === 'DE0000000002').map(([url]) => rangeOf(url));
+      expect(asked).toEqual([['2026-01-01', '2026-11-30']]);
+      expect((await daily())[0].date).toBe('2026-01-14');
+    });
+
+    it('hides the new buy date of a product sold and bought again', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      await storage.setItem('local:MAIN_LIST', [{ ...share, purchase_dates: ['2026-11-18'], purchase_date: '2026-11-18' }]);
+      await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-10-30', total: 1, accounts: {} }]);
+      await storage.setItem('local:HISTORY_BACKFILL_COVERED', { 'isin:DE0000000001': { from: '2026-03-02', to: '2026-10-30' } });
+      await backfillDailyTotals();
+
+      expect(feed.mock.calls.map(([url]) => rangeOf(url))).toEqual([['2026-01-01', '2026-11-27']]);
+      expect((await daily()).slice(0, 2).map(d => d.date)).toEqual(['2026-10-30', '2026-11-18']);
+    });
+
+    it('fills the days before a rebuy when an earlier buy of the new holding is found later', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      const rebought = { ...share, purchase_dates: ['2026-11-18'], purchase_date: '2026-11-18' };
+      await storage.setItem('local:MAIN_LIST', [rebought]);
+      await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-10-30', total: 1, accounts: {} }]);
+      await storage.setItem('local:HISTORY_BACKFILL_COVERED', { 'isin:DE0000000001': { from: '2026-03-02', to: '2026-10-30' } });
+      await backfillDailyTotals();
+      nextDay();
+      await storage.setItem('local:MAIN_LIST', [{ ...rebought, purchase_dates: ['2026-11-18', '2026-11-05'] }]);
+      await backfillDailyTotals();
+
+      expect((await daily()).slice(0, 3).map(d => d.date)).toEqual(['2026-10-30', '2026-11-05', '2026-11-06']);
+      expect(feed.mock.calls.map(([url]) => rangeOf(url))).toEqual([['2026-01-01', '2026-11-27'], ['2026-01-01', '2026-11-30']]);
+    });
+
+    it('keeps the old span when only saved snapshots lie between', async () => {
+      stubFeed(fullFeed());
+      await storage.setItem('local:MAIN_LIST', [inMarch]);
+      // The 25th and 26th have snapshots, so only the 27th is asked for.
+      await storage.setItem('local:DAILY_TOTAL', ['2026-11-25', '2026-11-26'].map((date) => ({ date, total: 1, accounts: {} })));
+      await storage.setItem('local:HISTORY_BACKFILL_COVERED', { 'isin:DE0000000001': { from: '2026-03-02', to: '2026-11-24' } });
+      await backfillDailyTotals();
+      expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toEqual({ 'isin:DE0000000001': { from: '2026-03-02', to: '2026-11-27' } });
+    });
+
+    it('still fills the days of an older purchase in the same year found later', async () => {
+      const feed = fullFeed();
+      stubFeed(feed);
+      await storage.setItem('local:MAIN_LIST', [inMarch]);
+      await backfillDailyTotals();
+      nextDay();
+      await storage.setItem('local:MAIN_LIST', [{ ...inMarch, purchase_dates: ['2026-03-02', '2026-02-03'] }]);
+      await backfillDailyTotals();
+
+      expect(feed.mock.calls.map(([url]) => rangeOf(url))).toEqual([['2026-01-01', '2026-11-27'], ['2026-01-01', '2026-11-30']]);
+      expect((await daily())[0].date).toBe('2026-02-03');
     });
   });
 

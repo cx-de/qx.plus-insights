@@ -24,6 +24,22 @@ const unixNoon = (day:string) => Math.floor(Date.parse(`${day}T12:00:00Z`) / 100
 
 const isWeekday = (day:string) => { const dow = new Date(`${day}T12:00:00Z`).getUTCDay(); return dow !== 0 && dow !== 6; };
 
+function lastWeekdayBefore(today:string) {
+  let day = addDays(today, -1);
+  while (!isWeekday(day)) day = addDays(day, -1);
+  return day;
+}
+
+function hasMissingWeekday(after:string, before:string, existing:Set<string>) {
+  for (let day = addDays(after, 1); day < before; day = addDays(day, 1)) {
+    if (isWeekday(day) && !existing.has(day)) return true;
+  }
+  return false;
+}
+
+// Privacy: the exact first day is often the purchase date, so the feed only ever learns its year.
+const requestStart = (day:string) => `${day.slice(0, 4)}-01-01`;
+
 // Oldest known buy: purchase_date alone is the newest tranche.
 function positionStart(row:any) {
   const dates = [...(row?.purchase_dates || []), row?.purchase_date].map(isoDay).filter(Boolean).sort();
@@ -102,7 +118,8 @@ function backfillRequests(dailyTotals:any, mainList:any, today:string, covered:a
   const existing = new Set((dailyTotals || []).map((entry:any) => entry.date));
   const firstSnapshot = (dailyTotals || []).map((entry:any) => entry.date).sort()[0] || null;
   const floor = addDays(today, -366 * MAX_YEARS);
-  const yesterday = addDays(today, -1);
+  // Same end for every product: the last missing day would reveal when another position was bought.
+  const end = lastWeekdayBefore(today);
 
   const requests:any = {};
   for (const row of mainList || []) {
@@ -113,7 +130,7 @@ function backfillRequests(dailyTotals:any, mainList:any, today:string, covered:a
 
     let first = null;
     let last = null;
-    for (let day = start < floor ? floor : start; day <= yesterday; day = addDays(day, 1)) {
+    for (let day = start < floor ? floor : start; day <= end; day = addDays(day, 1)) {
       if (!isWeekday(day) || existing.has(day)) continue;
       // A holiday stays missing after a fetch; asking again would charge a position every day.
       if (done && day >= done.from && day <= done.to) continue;
@@ -127,7 +144,9 @@ function backfillRequests(dailyTotals:any, mainList:any, today:string, covered:a
     requests[key] = {
       ...ref,
       from: known && known.from < first ? known.from : first,
+      // Last day needed: an unfinished run compares with this, or answered products would be charged again every day.
       to: known && known.to > last ? known.to : last,
+      end,
     };
   }
   return Object.values(requests);
@@ -186,13 +205,13 @@ async function backfillRun() {
   let outOfBudget = false;
   const fetchHistory = async (ref:any) => {
     const key = closeKey(ref);
-    const url = `${apiBaseUrl}historic?${ref.param}=${encodeURIComponent(ref.id)}&mintime=${unixNoon(ref.from)}&maxtime=${unixNoon(ref.to)}`;
+    const url = `${apiBaseUrl}historic?${ref.param}=${encodeURIComponent(ref.id)}&mintime=${unixNoon(requestStart(ref.from))}&maxtime=${unixNoon(ref.end)}`;
     try {
       const res = await fetchFeed(url, undefined, { emptyOnNotFound: true });
       if (res?.status === 1 && Array.isArray(res.data)) {
         const had = closes[key];
-        const rows = res.data.filter((row:any) => !had || row?.date > had.to).map((row:any) => ({ date: row?.date, close: row?.close }));
-        closes[key] = { from: had?.from ?? ref.from, to: ref.to, rows: [...(had?.rows || []), ...rows] };
+        const rows = res.data.filter((row:any) => row?.date >= ref.from).map((row:any) => ({ date: row?.date, close: row?.close }));
+        closes[key] = { from: had?.from ?? ref.from, to: ref.end, rows: [...(had?.rows || []), ...rows] };
         delete fails[key];
         answered++;
       } else if (!isApiRateLimited() && !apiAuthFailed.value && fails[key]?.last !== today) {
@@ -230,10 +249,13 @@ async function backfillRun() {
 
   if (requests.every((ref:any) => closes[closeKey(ref)]?.to >= ref.to)) {
     // Only a finished run marks spans as covered: until then their closes are still needed for the days left out.
+    const saved = new Set<string>(merged.map((entry:any) => entry.date));
     for (const ref of requests) {
       const key = closeKey(ref);
-      const done = covered[key];
-      covered[key] = { from: done && done.from < ref.from ? done.from : ref.from, to: done && done.to > ref.to ? done.to : ref.to };
+      // After a sell and rebuy the days between were never fetched; joining both spans would leave them empty for good.
+      const done = covered[key] && !hasMissingWeekday(covered[key].to, ref.from, saved) ? covered[key] : null;
+      const to = closes[key].to;
+      covered[key] = { from: done && done.from < ref.from ? done.from : ref.from, to: done && done.to > to ? done.to : to };
     }
     if (requests.length) await storage.setItem('local:HISTORY_BACKFILL_COVERED', covered);
     await storage.removeItem(PENDING_KEY);
