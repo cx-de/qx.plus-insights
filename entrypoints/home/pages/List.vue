@@ -1146,7 +1146,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
-import { getApiKey, apiBaseUrl, apiKey, apiAuthFailed, apiKeyLoaded, fetchFeed, fetchApiUsage, isApiRateLimited, apiRateLimit, apiRateLimitSecondsLeft, apiRateLimitResumeTime, numberToGerman, unitPriceToGerman, formatRatio, formatTimestamp, formatDate, getLatestData, chunkArray, deepCloneReactiveData, isFeedBlocked, daysUntilMarketOpen, fetchedThisClosedPeriod, saveDailyTotal, getComparableUnderlyingPrice, todayIso, currencyRateText, isDerivativeType, isFeedExcludedType, formatQuantity } from '~/utils/helper';
+import { getApiKey, apiBaseUrl, apiKey, apiAuthFailed, apiKeyLoaded, fetchFeed, fetchApiUsage, isApiRateLimited, numberToGerman, unitPriceToGerman, formatRatio, formatTimestamp, formatDate, getLatestData, chunkArray, deepCloneReactiveData, isFeedBlocked, daysUntilMarketOpen, saveDailyTotal, getComparableUnderlyingPrice, todayIso, currencyRateText, isDerivativeType, isFeedExcludedType, formatQuantity } from '~/utils/helper';
 
 import { 
   getPriceData,
@@ -1157,8 +1157,10 @@ import {
   mainListSetField,
   mainListWriteChanges,
   getPeerSwitchData,
+  reloadBlockedNotice,
 } from '~/utils/price-data-utils'
-import { TOTAL_COLUMNS, WEIGHTED_COLUMNS, CONDITION_KEYS, alertValueText, alertMatchesRow, alertCombinedRow, sumTotals, computeGroupTotals, alertRequestNotifications } from '~/utils/alert-utils'
+import { onPricesDue } from '~/utils/price-refresh-utils'
+import { TOTAL_COLUMNS, WEIGHTED_COLUMNS, CONDITION_KEYS, alertValueText, alertMatchesRow, alertSameAccounts, alertCombinedRow, sumTotals, computeGroupTotals, alertRequestNotifications } from '~/utils/alert-utils'
 
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -2304,36 +2306,37 @@ const getProductData = async (forceUpdate = false) => {
 };
 
 const isPriceLoading = ref(false);
+// Of the last pass, prices or underlyings: only new quotes may stamp PRICES_UPDATED_AT, which triggers the alert check.
+let quotesArrived = false;
 const reloadPriceData = async(forceUpdate=false) =>{
   // forceUpdate means the Reload button, so only then say why nothing happened; the interval stays silent.
   if(isRefreshing.value || isPriceLoading.value){
     if(forceUpdate) toast({ title: t('refresh_already_running') });
     return;
   }
-  if(isApiRateLimited()){
-    if(forceUpdate) toast({ title: apiRateLimit.value?.daily
-      ? t('api_daily_limit_reached_short', { time: apiRateLimitResumeTime(locale.value) })
-      : t('api_rate_limited_short', { seconds: apiRateLimitSecondsLeft() }), variant: 'destructive' });
-    return;
-  }
-  if(isFeedBlocked()){
-    if(forceUpdate) toast({ title: t(apiAuthFailed.value ? 'settings_page.usage_invalid_key_title' : 'no_key_live_prices_need_subscription'), variant: 'destructive' });
-    return;
-  }
-  // The passes would skip every row anyway; say why Reload changed nothing.
-  if(forceUpdate && daysUntilMarketOpen() >= 0 && mainListData.value.every(item => !(item.isin || item.wkn) || fetchedThisClosedPeriod(item.priceUpdatedAt))){
-    toast({ title: t('market_closed_prices_current') });
+  if(isApiRateLimited() || isFeedBlocked()){
+    if(forceUpdate) toast(await reloadBlockedNotice(t, locale.value));
     return;
   }
   const currentData = mainListData.value;
 
+  // Set before the first await, or a double click starts two charged passes.
   isPriceLoading.value = true;
   try {
+    const notice = forceUpdate ? await reloadBlockedNotice(t, locale.value) : null;
+    if(notice){
+      toast(notice);
+      return;
+    }
     // Reload forces prices only: products and peers stay once a day.
     // Checked between stages: each starts new metered requests, and the page may be gone.
-    await getPriceData(forceUpdate);
+    quotesArrived = await getPriceData(forceUpdate);
     if (isLeaving) return;
-    await getUnderlyingPriceData(forceUpdate);
+    // The limit and key banners already explain their failures.
+    if(forceUpdate && !quotesArrived && !isApiRateLimited() && !apiAuthFailed.value){
+      toast({ title: t('reload_failed'), description: t('reload_failed_hint'), variant: 'destructive' });
+    }
+    if (await getUnderlyingPriceData(forceUpdate)) quotesArrived = true;
     if (isLeaving) return;
     await getCurrencyRate(forceUpdate);
     if (isLeaving) return;
@@ -2581,6 +2584,8 @@ onUnmounted(() => {
   priceInterval = null;
 });
 
+const startPriceWatch = onPricesDue(() => reloadPriceData());
+
 onMounted( async() => {
   nextTick(observeStickyHeaders);
   await getApiKey();
@@ -2592,7 +2597,9 @@ onMounted( async() => {
   isFirstLoad = true;
 
   // Not awaited: alerts, settings and intervals must not wait on the network pass.
-  if(apiKey.value) refreshFromNetwork();
+  // A Reload click during the load above already runs the same passes.
+  if(apiKey.value && !isPriceLoading.value) refreshFromNetwork();
+  startPriceWatch();
 
   setTimeout(()=>{
   },1000);
@@ -2652,9 +2659,9 @@ const refreshFromNetwork = async(isPriceReload=false) =>{
     // Prices first: on the first open of a day the products/peers pass alone nearly fills a feed window.
     if(!isPriceReload){
       // Checked between stages: each starts new metered requests, and the page may be gone.
-      await getPriceData();
+      quotesArrived = await getPriceData();
       if (isLeaving) return;
-      await getUnderlyingPriceData();
+      if (await getUnderlyingPriceData()) quotesArrived = true;
       if (isLeaving) return;
       await getCurrencyRate();
       if (isLeaving) return;
@@ -2675,11 +2682,11 @@ const refreshFromNetwork = async(isPriceReload=false) =>{
       await getPeerProductData();
       if (isLeaving) return;
       // Only rows that just got their underlying_isin are stale here, so this costs a few positions at most.
-      await getUnderlyingPriceData();
+      if (await getUnderlyingPriceData()) quotesArrived = true;
       if (isLeaving) return;
     }
     // First pass ran before cap/strike/underlying arrived; without this, new positions show a wrong Zielwert until the next price interval.
-    await calculateLatestMainListData(true);
+    await calculateLatestMainListData(quotesArrived);
     if (isLeaving) return;
     // After the recalculation: the switch compares against the fresh own bid.
     await getPeerSwitchData();
@@ -3025,11 +3032,7 @@ async function createAlert() {
     && a.condition === alertForm.condition
     && a.alert_value === alertForm.alert_value
     && a.status === alertForm.status
-    // Strict, unlike alertMatchesRow: a legacy account-less alert must not block the
-    // same alert being created for a second account.
-    && (a.account_id ?? '') === (selectedItem.value?.account_id ?? '')
-    && (a.broker ?? '') === (selectedItem.value?.broker ?? '')
-    && !!a.combined === !!selectedItem.value?.isCombined
+    && alertSameAccounts(a, selectedItem.value)
   )
 
   if (exists) {

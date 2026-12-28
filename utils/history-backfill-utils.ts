@@ -1,9 +1,14 @@
 import { storage } from '#imports';
-import { apiAuthFailed, apiBaseUrl, fetchFeed, isApiRateLimited, isFeedBlocked, parseGermanDateOnly, todayIso } from './helper';
+import { apiAuthFailed, apiBaseUrl, apiKey, fetchApiUsage, fetchFeed, isApiRateLimited, isFeedBlocked, parseGermanDateOnly, todayIso } from './helper';
 import { accountKeyOf } from './account-utils';
+import { pricesDue } from './price-data-utils';
 
 const MAX_YEARS = 5;
 const PARALLEL = 4;
+// The budget is read again before each batch, since live prices share it.
+const BATCH = 20;
+const MAX_FAILED_DAYS = 3;
+const PENDING_KEY = 'local:HISTORY_BACKFILL_PENDING';
 const DAY_MS = 86_400_000;
 
 const isoDay = (value:any) => {
@@ -48,7 +53,8 @@ function closeOn(rows:any, day:string) {
 }
 
 // Estimated days for every trading day with a close and no snapshot; real snapshots are never touched.
-export function mergeBackfill(dailyTotals:any, mainList:any, closesByKey:any, today:string) {
+// spans: the days each instrument was answered for; a day another held one still lacks is left out, as stored days are never corrected.
+export function mergeBackfill(dailyTotals:any, mainList:any, closesByKey:any, today:string, spans:any = null) {
   const existing = new Set((dailyTotals || []).map((entry:any) => entry.date));
   const firstSnapshot = (dailyTotals || []).map((entry:any) => entry.date).sort()[0] || null;
 
@@ -63,12 +69,18 @@ export function mergeBackfill(dailyTotals:any, mainList:any, closesByKey:any, to
   for (const day of [...candidates].sort()) {
     const accounts:any = {};
     let total = 0;
+    let incomplete = false;
     for (const row of mainList || []) {
       // Undated rows and cash only fill gaps after the user's first snapshot: before it their holding is unknown.
       const start = positionStart(row) || firstSnapshot;
       if (!start || day < start) continue;
 
       const ref = historyId(row);
+      const span = ref && spans ? spans[closeKey(ref)] : null;
+      if (ref && spans && !(span && day >= span.from && day <= span.to)) {
+        incomplete = true;
+        break;
+      }
       const close = ref ? closeOn(closesByKey[closeKey(ref)], day) : null;
       const qty = parseFloat(row.stocks_owned);
       const value = close !== null && !isNaN(qty) ? close * qty : parseFloat(row.total_value);
@@ -78,7 +90,7 @@ export function mergeBackfill(dailyTotals:any, mainList:any, closesByKey:any, to
       accounts[key] = (accounts[key] || 0) + value;
       total += value;
     }
-    if (total > 0) added.push({ date: day, total, accounts, estimated: true });
+    if (!incomplete && total > 0) added.push({ date: day, total, accounts, estimated: true });
   }
 
   if (!added.length) return dailyTotals || [];
@@ -121,54 +133,141 @@ function backfillRequests(dailyTotals:any, mainList:any, today:string, covered:a
   return Object.values(requests);
 }
 
-export async function backfillDailyTotals() {
+// 'more' when the API budget ran out and the rest should follow later.
+export async function backfillDailyTotals():Promise<string> {
   const locks:any = (globalThis as any).navigator?.locks;
   // Two dashboard tabs opening together each fetched every instrument, charging each position twice.
   if (!locks) return backfillRun();
-  return locks.request('qx-daily-total-backfill', { ifAvailable: true }, (lock:any) => (lock ? backfillRun() : undefined));
+  return locks.request('qx-daily-total-backfill', { ifAvailable: true }, (lock:any) => (lock ? backfillRun() : 'done'));
+}
+
+// Requests the backfill may spend now: half of each API window stays free for live prices.
+async function historyBudget() {
+  const usage:any = await fetchApiUsage(apiKey.value);
+  // No answer means no budget, as in the other optional passes.
+  if (!usage?.window) return 0;
+  const left = (part:any) => (Number(part?.limit) > 0 ? part.limit - (Number(part.used) || 0) : Infinity);
+  const reserve = (Number(usage.window.limit) || 0) / 2;
+  return Math.max(0, Math.floor(Math.min(left(usage.window), left(usage.today)) - reserve));
 }
 
 async function backfillRun() {
   const today = todayIso();
-  if (isFeedBlocked() || isApiRateLimited()) return;
-  if ((await storage.getItem('local:HISTORY_BACKFILL_AT')) === today) return;
+  if (isFeedBlocked()) return 'done';
+  if (isApiRateLimited()) return 'more';
+  if ((await storage.getItem('local:HISTORY_BACKFILL_AT')) === today) return 'done';
 
   const mainList:any = await storage.getItem('local:MAIN_LIST') || [];
   const before:any = await storage.getItem('local:DAILY_TOTAL') || [];
   const covered:any = await storage.getItem('local:HISTORY_BACKFILL_COVERED') || {};
   const requests:any = backfillRequests(before, mainList, today, covered);
 
-  const closesByKey:any = {};
+  // Answers of an unfinished run, already charged: { closes: { key: { from, to, rows } }, fails: { key: { days, last } } }.
+  const pending:any = await storage.getItem(PENDING_KEY) || {};
+  const closes:any = {};
+  const fails:any = {};
+  const queue:any = [];
+  // Its days fall back to today's value, or one dead product would block the whole history.
+  const giveUpIfDead = (key:string, from:string, to:string) => {
+    if (!(fails[key]?.days >= MAX_FAILED_DAYS)) return false;
+    closes[key] = { from: closes[key]?.from ?? from, to, rows: closes[key]?.rows || [] };
+    return true;
+  };
+  for (const ref of requests) {
+    const key = closeKey(ref);
+    const had = pending.closes?.[key];
+    if (had && had.from <= ref.from) closes[key] = had;
+    if (pending.fails?.[key]) fails[key] = pending.fails[key];
+    if (closes[key]?.to >= ref.to) continue;
+    if (!giveUpIfDead(key, ref.from, ref.to)) queue.push({ ...ref, from: closes[key] ? addDays(closes[key].to, 1) : ref.from });
+  }
+
   let answered = 0;
-  const queue = [...requests];
-  const worker = async () => {
-    while (queue.length && !isApiRateLimited() && !apiAuthFailed.value) {
-      const ref = queue.shift();
-      const url = `${apiBaseUrl}historic?${ref.param}=${encodeURIComponent(ref.id)}&mintime=${unixNoon(ref.from)}&maxtime=${unixNoon(ref.to)}`;
-      try {
-        const res = await fetchFeed(url, undefined, { emptyOnNotFound: true });
-        if (res?.status === 1 && Array.isArray(res.data)) {
-          const key = closeKey(ref);
-          closesByKey[key] = res.data;
-          const done = covered[key];
-          covered[key] = { from: done && done.from < ref.from ? done.from : ref.from, to: done && done.to > ref.to ? done.to : ref.to };
-          answered++;
-        }
-      } catch (err) {
-        /* one unreachable instrument must not stop the others */
-        console.error('backfillDailyTotals error:', err);
+  let outOfBudget = false;
+  const fetchHistory = async (ref:any) => {
+    const key = closeKey(ref);
+    const url = `${apiBaseUrl}historic?${ref.param}=${encodeURIComponent(ref.id)}&mintime=${unixNoon(ref.from)}&maxtime=${unixNoon(ref.to)}`;
+    try {
+      const res = await fetchFeed(url, undefined, { emptyOnNotFound: true });
+      if (res?.status === 1 && Array.isArray(res.data)) {
+        const had = closes[key];
+        const rows = res.data.filter((row:any) => !had || row?.date > had.to).map((row:any) => ({ date: row?.date, close: row?.close }));
+        closes[key] = { from: had?.from ?? ref.from, to: ref.to, rows: [...(had?.rows || []), ...rows] };
+        delete fails[key];
+        answered++;
+      } else if (!isApiRateLimited() && !apiAuthFailed.value && fails[key]?.last !== today) {
+        fails[key] = { days: (fails[key]?.days || 0) + 1, last: today };
+        giveUpIfDead(key, ref.from, ref.to);
       }
+    } catch (err) {
+      /* one unreachable instrument must not stop the others */
+      console.error('backfillDailyTotals error:', err);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(PARALLEL, requests.length) }, worker));
+
+  const queued = queue.length;
+  while (queue.length && !apiAuthFailed.value) {
+    const budget = isApiRateLimited() ? 0 : await historyBudget();
+    if (!budget) {
+      outOfBudget = true;
+      break;
+    }
+    const batch = queue.splice(0, Math.min(BATCH, budget));
+    const worker = async () => {
+      while (batch.length && !isApiRateLimited() && !apiAuthFailed.value) await fetchHistory(batch.shift());
+    };
+    await Promise.all(Array.from({ length: Math.min(PARALLEL, batch.length) }, worker));
+    // Saved per batch: closing the tab must not lose answers already charged.
+    await storage.setItem(PENDING_KEY, { closes, fails });
+  }
+  if (isApiRateLimited()) outOfBudget = true;
 
   // Re-read: today's snapshot may have been written while the requests ran.
   const latest:any = await storage.getItem('local:DAILY_TOTAL') || [];
-  const merged = mergeBackfill(latest, mainList, closesByKey, today);
+  const rowsByKey = Object.fromEntries(Object.entries(closes).map(([key, value]:any) => [key, value.rows]));
+  const merged = mergeBackfill(latest, mainList, rowsByKey, today, closes);
   if (merged.length !== latest.length) await storage.setItem('local:DAILY_TOTAL', merged);
 
-  if (answered) await storage.setItem('local:HISTORY_BACKFILL_COVERED', covered);
-  // A limit, a dead key or a run where nothing answered: try again on the next open (failed calls are refunded).
-  const failedRun = requests.length > 0 && answered === 0;
-  if (!isApiRateLimited() && !apiAuthFailed.value && !failedRun) await storage.setItem('local:HISTORY_BACKFILL_AT', today);
+  if (requests.every((ref:any) => closes[closeKey(ref)]?.to >= ref.to)) {
+    // Only a finished run marks spans as covered: until then their closes are still needed for the days left out.
+    for (const ref of requests) {
+      const key = closeKey(ref);
+      const done = covered[key];
+      covered[key] = { from: done && done.from < ref.from ? done.from : ref.from, to: done && done.to > ref.to ? done.to : ref.to };
+    }
+    if (requests.length) await storage.setItem('local:HISTORY_BACKFILL_COVERED', covered);
+    await storage.removeItem(PENDING_KEY);
+  } else if (Object.keys(closes).length || Object.keys(fails).length) {
+    await storage.setItem(PENDING_KEY, { closes, fails });
+  }
+
+  if (outOfBudget) return 'more';
+  // A dead key or a run where nothing answered: try again on the next open (failed calls are refunded).
+  if (!apiAuthFailed.value && (!queued || answered)) await storage.setItem('local:HISTORY_BACKFILL_AT', today);
+  return 'done';
+}
+
+const PRICES_WAIT_MS = 10_000;
+const BUDGET_WAIT_MS = 5 * 60_000;
+
+// Live prices go first: started together, the history calls could use up the limit and stop them. Returns a stop function.
+export function backfillAfterPrices() {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const run = async () => {
+    let wait = 0;
+    try {
+      if (isApiRateLimited() || await pricesDue()) wait = PRICES_WAIT_MS;
+      else if (await backfillDailyTotals() === 'more') wait = BUDGET_WAIT_MS;
+    } catch (err) {
+      /* the chart keeps its real snapshots */
+      console.error('backfillAfterPrices error:', err);
+    }
+    if (wait && !stopped) timer = setTimeout(run, wait);
+  };
+  void run();
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
 }

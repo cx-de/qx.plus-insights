@@ -971,12 +971,15 @@ function nextMarketOpenDay(now:Date) {
   return shiftBerlinDay(berlinDate.format(now), days);
 }
 
+// Server caches can answer with a pre-close quote for a minute, so a fetch right at the close is not the closing price.
+const CLOSE_SETTLE_MS = 2 * 60_000;
+
 // Off-hours the feed repeats the last close, so a fetch already made in this closed period would only burn quota.
 export function fetchedThisClosedPeriod(stampedAt:any, now = new Date()) {
   const at = new Date(stampedAt).getTime();
   if (!at) return false;
   const period = nextMarketOpenDay(now);
-  return period !== '' && nextMarketOpenDay(new Date(at)) === period;
+  return period !== '' && nextMarketOpenDay(new Date(at - CLOSE_SETTLE_MS)) === period;
 }
 
 // "today", "tomorrow" or the weekday of the open; not always Monday, since a holiday can follow the weekend.

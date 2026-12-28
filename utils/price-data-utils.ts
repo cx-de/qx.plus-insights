@@ -13,7 +13,10 @@ import {
   fetchedThisClosedPeriod,
   saveDailyTotal,
   getComparableUnderlyingPrice,
-  fetchApiUsage
+  fetchApiUsage,
+  apiRateLimit,
+  apiRateLimitSecondsLeft,
+  apiRateLimitResumeTime
 } from './helper';
 import { refreshMarketHolidays } from './market-holidays-utils';
 
@@ -34,11 +37,22 @@ export const abortPriceRequests = () => {
 
 // Positions are charged even if the answer is dropped, so an abort keeps the chunks already fetched.
 const ABORTED = Symbol('aborted');
+// Offline or hung: one 30 s wait is enough, so the rest of the pass is skipped. Each getPriceData starts afresh.
+const UNREACHABLE = Symbol('unreachable');
+let feedUnreachable = false;
+// Above the server's own 20 s ceiling: a hung request would block every later refresh of the page.
+const FEED_TIMEOUT_MS = 30_000;
 const fetchChunk = async (url:string, signal:AbortSignal) => {
   if (signal.aborted) return ABORTED;
-  return fetchFeed(url, signal).catch((err:any) => {
-    if (err?.name === 'AbortError') return ABORTED;
-    throw err;
+  if (feedUnreachable) return UNREACHABLE;
+  // Older browsers lack AbortSignal.any and go without the timeout.
+  const limited = AbortSignal.any ? AbortSignal.any([signal, AbortSignal.timeout(FEED_TIMEOUT_MS)]) : signal;
+  return fetchFeed(url, limited).catch((err:any) => {
+    if (signal.aborted || err?.name === 'AbortError') return ABORTED;
+    // Not rethrown: that dropped the chunks already fetched and charged in the same pass.
+    console.error('fetchChunk error:', err);
+    feedUnreachable = true;
+    return UNREACHABLE;
   });
 };
 
@@ -120,8 +134,43 @@ export const getPeerPrices = async (peerMembers: string[]) => {
 // 10% slack: a timer tick lands seconds before the stamp expires, which would double the real interval.
 // force (Reload) skips the interval, never the once-per-closed-period rule.
 // roundTheClock: crypto trades on weekends, so the closed-period rule would freeze its price until Monday.
-const isStale = (stampedAt:any, updateMinutes:number, now:number, force = false, roundTheClock = false) =>
-  (roundTheClock || !fetchedThisClosedPeriod(stampedAt, new Date(now))) && (force || !stampedAt || now >= new Date(stampedAt).getTime() + updateMinutes * 60_000 * 0.9);
+// misses: a feed hiccup can leave a product out of a good reply; a few retries, then it counts as unknown and costs nothing.
+const MAX_MISSES = 3;
+const isStale = (stampedAt:any, updateMinutes:number, now:number, force = false, { roundTheClock = false, misses = 0 } = {}) =>
+  (roundTheClock || (misses > 0 && misses < MAX_MISSES) || !fetchedThisClosedPeriod(stampedAt, new Date(now))) && (force || !stampedAt || now >= new Date(stampedAt).getTime() + updateMinutes * 60_000 * 0.9);
+
+const isPriceStale = (item:any, updateMinutes:number, now:number, force = false) =>
+  isStale(item.priceUpdatedAt, updateMinutes, now, force, { roundTheClock: item.type === 'crypto', misses: item.priceMisses });
+const isUnderlyingStale = (item:any, updateMinutes:number, now:number, force = false) =>
+  isStale(item.underlyingPriceUpdatedAt, updateMinutes, now, force, { misses: item.underlyingPriceMisses });
+const isRateStale = (item:any, updateMinutes:number, now:number, force = false) =>
+  isStale(item.currencyRateUpdatedAt, updateMinutes, now, force, { misses: item.currencyRateMisses });
+
+// True when a refresh would request at least one price or currency rate now.
+export const pricesDue = async (force = false) => {
+  if (isFeedBlocked() || isApiRateLimited()) return false;
+  const rows:any[] = await storage.getItem('local:MAIN_LIST') || [];
+  const updateMinutes = await getPriceUpdateDuration();
+  const now = Date.now();
+  return rows.some(item => ((item.type === 'stock' ? item.isin : item.wkn) && isPriceStale(item, updateMinutes, now, force))
+    || (item.underlying_isin && isUnderlyingStale(item, updateMinutes, now, force))
+    || (item.currency && isRateStale(item, updateMinutes, now, force)));
+};
+
+// Toast for a Reload click that cannot fetch anything, or null when it can.
+export const reloadBlockedNotice = async (t:any, locale:string):Promise<any> => {
+  if (isApiRateLimited()) {
+    return { title: apiRateLimit.value?.daily
+      ? t('api_daily_limit_reached_short', { time: apiRateLimitResumeTime(locale) })
+      : t('api_rate_limited_short', { seconds: apiRateLimitSecondsLeft() }), variant: 'destructive' };
+  }
+  if (isFeedBlocked()) {
+    return { title: t(apiAuthFailed.value ? 'settings_page.usage_invalid_key_title' : 'no_key_live_prices_need_subscription'), variant: 'destructive' };
+  }
+  // Asks the passes' own rule: crypto still trades and a missed product is still due while the market is closed.
+  if (daysUntilMarketOpen() >= 0 && !await pricesDue(true)) return { title: t('market_closed_prices_current') };
+  return null;
+};
 
 // Held rows only: a switch needs units to sell. Each unique peer is one metered position per interval.
 export const getPeerSwitchData = async (forceUpdate = false) => {
@@ -168,7 +217,7 @@ export const getPeerSwitchData = async (forceUpdate = false) => {
       if (apiAuthFailed.value || isApiRateLimited()) { failed = true; break; }
       const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(chunk.join(','))}&src=peer`;
       const apiData = await fetchChunk(url, controller.signal);
-      if (apiData === ABORTED) { failed = true; break; }
+      if (apiData === ABORTED || apiData === UNREACHABLE) { failed = true; break; }
       if (!apiData) { failed = true; continue; }
       if (apiData.status === 1) (apiData.data || []).forEach((p:any) => fetched.set(p.wkn, p));
     }
@@ -203,29 +252,30 @@ export const getPeerSwitchData = async (forceUpdate = false) => {
 };
 
 
-// No DOM here: the background worker runs this too. Returns false when a page leave cut it short.
-export const refreshPricesHeadless = async ({ peers = true } = {}) => {
+// No DOM here: the background worker runs this too. Returns false when a page leave cut it short or no price arrived.
+export const refreshPricesHeadless = async ({ peers = true, force = false } = {}) => {
   if (isFeedBlocked()) return false;
   const run = priceRunId;
-  await getPriceData();
+  const pricesOk = await getPriceData(force);
   if (run !== priceRunId) return false;
-  await getUnderlyingPriceData();
+  const underlyingsArrived = await getUnderlyingPriceData(force);
   if (run !== priceRunId) return false;
-  await getCurrencyRate();
+  await getCurrencyRate(force);
   if (run !== priceRunId) return false;
-  await calculateLatestMainListData(true);
+  // Either kind of new quote can meet an alert.
+  await calculateLatestMainListData(pricesOk || underlyingsArrived);
   if (run !== priceRunId) return false;
   // After the recalculation: it needs the fresh own bid. Alerts never read it, so the worker skips the metered calls.
   if (peers) await getPeerSwitchData();
   saveDailyTotal();
-  return true;
+  return pricesOk;
 };
 
-export const reloadPriceData = async () => {
-  if (isFeedBlocked()) return;
+export const reloadPriceData = async (force = false) => {
+  if (isFeedBlocked()) return false;
   const currentData:any = await storage.getItem('local:MAIN_LIST') || [];
   try {
-    if (!await refreshPricesHeadless()) return;
+    if (!await refreshPricesHeadless({ force })) return false;
     // Re-read after the passes: comparing the pre-fetch array with itself never flashed anything.
     const mainListData:any = await storage.getItem('local:MAIN_LIST') || [];
 
@@ -261,10 +311,15 @@ export const reloadPriceData = async () => {
         }
       });
     });
+    return true;
   } catch (e) {
     console.error('reloadPriceData failed:', e);
+    return false;
   }
 };
+
+const missesAdd = (item:any, field:string) => ({ [field]: (item[field] || 0) + 1 });
+const missesReset = (item:any, field:string) => (item[field] ? { [field]: 0 } : {});
 
 const quoteCurrencyOf = (product:any) => String(product?.currency || 'EUR').trim().toUpperCase();
 
@@ -272,16 +327,23 @@ const quoteCurrencyOf = (product:any) => String(product?.currency || 'EUR').trim
 const feedFxRates = async (currencies:string[], signal:AbortSignal) => {
   if (!currencies.length) return {};
   const apiData = await fetchChunk(`${apiBaseUrl}price?currencies=${encodeURIComponent(currencies.join(','))}`, signal);
-  if (!apiData || apiData === ABORTED || apiData.status !== 1 || !Array.isArray(apiData.data)) return null;
+  if (!apiData || apiData === ABORTED || apiData === UNREACHABLE || apiData.status !== 1 || !Array.isArray(apiData.data)) return null;
   return Object.fromEntries(apiData.data
     .map((c:any) => [c.currencyID, parseFloat(c.bid)])
     .filter(([, rate]:any) => rate > 0));
 };
 
+// False only when prices were due and none arrived.
 export const getPriceData = async (forceUpdate = false) => {
-  if (isFeedBlocked()) return;
+  if (isFeedBlocked()) return false;
+  const run = priceRunId;
   // The one choke point: every flow fetches prices first, and isStale below needs today's holiday.
   await refreshMarketHolidays();
+  // No controller exists during that wait, so a page left then would still fetch and pay twice.
+  if (run !== priceRunId) return false;
+  // Nothing can be asked now; going on would stamp the rows as fresh and put the older broker price in.
+  if (isApiRateLimited()) return false;
+  feedUnreachable = false;
   
   const controller = new AbortController();
   globalPriceState.controllers.push(controller);
@@ -294,7 +356,7 @@ export const getPriceData = async (forceUpdate = false) => {
   const updateMinutes = priceUpdateDuration;
   const now = Date.now();
   
-  const needsUpdate = (item: any) => isStale(item.priceUpdatedAt, updateMinutes, now, forceUpdate, item.type === 'crypto');
+  const needsUpdate = (item: any) => isPriceStale(item, updateMinutes, now, forceUpdate);
 
   let allApiData: any[] = [];
   let failed = false;
@@ -311,25 +373,23 @@ export const getPriceData = async (forceUpdate = false) => {
       const isinParam = chunk.join(',');
       const url = `${apiBaseUrl}price?uisin=${encodeURIComponent(isinParam)}`;
       const apiData = await fetchChunk(url, controller.signal);
-      if (apiData === ABORTED) { failed = true; break; }
+      if (apiData === ABORTED || apiData === UNREACHABLE) { failed = true; break; }
       // A dead key kills every remaining chunk, so stop rather than firing the whole queue.
       if (!apiData) { failed = true; if (apiAuthFailed.value || isApiRateLimited()) break; continue; }
 
       if (apiData.status === 1 && apiData?.data?.length > 0) {
         allApiData = allApiData.concat(apiData.data);
-        const currentDate = new Date().toISOString();
-        await storage.setItem('local:list_updated_at', currentDate);
       }
     }
     
     let stockApiMap = Object.fromEntries(allApiData.map(product => [product.isin, product]));
     for (const chunk of wknChunks) {
       // The isin loop may have latched the key as dead — don't restart the storm here.
-      if (apiAuthFailed.value || isApiRateLimited()) break;
+      if (apiAuthFailed.value || isApiRateLimited()) { failed = true; break; }
       const wknParam = chunk.join(',');
       const url = `${apiBaseUrl}price?wkn=${encodeURIComponent(wknParam)}`;
       const apiData = await fetchChunk(url, controller.signal);
-      if (apiData === ABORTED) { failed = true; break; }
+      if (apiData === ABORTED || apiData === UNREACHABLE) { failed = true; break; }
       if (!apiData) { failed = true; if (apiAuthFailed.value || isApiRateLimited()) break; continue; }
       
       if (apiData.status === 1 && apiData?.data?.length > 0) {
@@ -377,6 +437,7 @@ export const getPriceData = async (forceUpdate = false) => {
             timestamp: extraData.timestamp ?? item.timestamp ?? Date.now(),
             price_source: 'feed',
             priceUpdatedAt: currentDatetime,
+            ...missesReset(item, 'priceMisses'),
           };
         }
         return item;
@@ -393,6 +454,7 @@ export const getPriceData = async (forceUpdate = false) => {
           ask: ask != null ? parseFloat(ask) : 0,
           timestamp: timestamp ?? item.timestamp ?? Date.now(),
           priceUpdatedAt: currentDatetime,
+          ...missesReset(item, 'priceMisses'),
         };
       }else if(!needsUpdate(item)){
         // Skipped as still fresh: stamping it now would push its next refresh a whole interval out.
@@ -401,32 +463,39 @@ export const getPriceData = async (forceUpdate = false) => {
         // Only when the feed answered without this product: a 403/429 must keep the last feed price, not the old broker one.
         // A coin the feed dropped follows the broker price again on the next sync.
         const releaseToBroker = item.type === 'crypto' && !failed ? { price_source: 'broker' } : {};
+        const missed = failed ? {} : missesAdd(item, 'priceMisses');
         if(item.page_bid && !failed){
           return { ...item,
             bid: parseFloat(item.page_bid),
             ...releaseToBroker,
-            ...freshStamp
+            ...freshStamp,
+            ...missed
           };
         }else{
-          return { ...item, ...releaseToBroker, ...freshStamp };
+          return { ...item, ...releaseToBroker, ...freshStamp, ...missed };
         }
       }
     });
 
 
     await mainListWriteChanges(before, mainListData);
+    // For every product type: set in the stock loop only, a portfolio of certificates never showed an update time.
+    if (allApiData.length) await storage.setItem('local:list_updated_at', new Date().toISOString());
+    return allApiData.length > 0 || !failed;
 
   } catch (err) {
     // An abort on page leave is expected, not a failure.
     if ((err as any)?.name !== 'AbortError') console.error('getPriceData Failed to fetch price data:', err);
+    return false;
   } finally {
     const idx = globalPriceState.controllers.indexOf(controller);
     if (idx !== -1) globalPriceState.controllers.splice(idx, 1);
   }
 };
 
+// True when new quotes arrived.
 export const getUnderlyingPriceData = async (forceUpdate = false) => {
-  if (isFeedBlocked()) return;
+  if (isFeedBlocked()) return false;
   
   const controller = new AbortController();
   globalPriceState.controllers.push(controller);
@@ -437,7 +506,7 @@ export const getUnderlyingPriceData = async (forceUpdate = false) => {
   const currentDatetime = new Date().toISOString();
   const updateMinutes = priceUpdateDuration;
   const now = Date.now();
-  const needsUpdate = (item: any) => isStale(item.underlyingPriceUpdatedAt, updateMinutes, now, forceUpdate);
+  const needsUpdate = (item: any) => isUnderlyingStale(item, updateMinutes, now, forceUpdate);
 
   const uisinList = [...new Set(mainListData.filter((item:any) => item.underlying_isin && needsUpdate(item))
     .map((item:any) => item.underlying_isin)
@@ -452,7 +521,7 @@ export const getUnderlyingPriceData = async (forceUpdate = false) => {
       const uisinParam = chunk.join(',');
       const url = `${apiBaseUrl}price?uisin=${encodeURIComponent(uisinParam)}`;
       const apiData = await fetchChunk(url, controller.signal);
-      if (apiData === ABORTED) { failed = true; break; }
+      if (apiData === ABORTED || apiData === UNREACHABLE) { failed = true; break; }
       if (!apiData) { failed = true; if (apiAuthFailed.value || isApiRateLimited()) break; continue; }
       
       if (apiData.status === 1 && apiData?.data?.length > 0) {
@@ -476,19 +545,22 @@ export const getUnderlyingPriceData = async (forceUpdate = false) => {
             underlying_price: (bid + ask) / 2,
             underlying_currency: currency || item.underlying_currency || '',
             underlyingPriceUpdatedAt: currentDatetime,
+            ...missesReset(item, 'underlyingPriceMisses'),
             underlying_timestamp: timestamp
           };
         }else{
-           return {...item, ...freshStamp };
+           return { ...item, ...freshStamp, ...(failed ? {} : missesAdd(item, 'underlyingPriceMisses')) };
         }
       }
-      // Asked but unknown to the feed: stamp it, or it costs a lookup on every tick (all weekend when closed).
-      if (item.underlying_isin && needsUpdate(item)) return { ...item, ...freshStamp };
+      // Asked but unknown to the feed: stamp and count it, or it costs a lookup on every tick (all weekend when closed).
+      if (item.underlying_isin && needsUpdate(item)) return { ...item, ...freshStamp, ...(failed ? {} : missesAdd(item, 'underlyingPriceMisses')) };
       return item;
     });
     await mainListWriteChanges(before, mainListData);
+    return allApiData.length > 0;
   } catch (err) {
     if ((err as any)?.name !== 'AbortError') console.error('getUnderlyingPriceData Failed to fetch underlying price data:', err);
+    return false;
   } finally {
     const idx = globalPriceState.controllers.indexOf(controller);
     if (idx !== -1) globalPriceState.controllers.splice(idx, 1);
@@ -507,7 +579,7 @@ export const getCurrencyRate = async (forceUpdate = false) => {
   const currentDatetime = new Date().toISOString();
   const updateMinutes = priceUpdateDuration;
   const now = Date.now();
-  const needsUpdate = (item: any) => isStale(item.currencyRateUpdatedAt, updateMinutes, now, forceUpdate);
+  const needsUpdate = (item: any) => isRateStale(item, updateMinutes, now, forceUpdate);
 
   const currencyList = [...new Set(mainListData
     .filter((item:any) => item.currency && needsUpdate(item))
@@ -523,7 +595,7 @@ export const getCurrencyRate = async (forceUpdate = false) => {
       const currencyParam = chunk.join(',');
       const url = `${apiBaseUrl}price?currencies=${encodeURIComponent(currencyParam)}`;
       const apiData = await fetchChunk(url, controller.signal);
-      if (apiData === ABORTED) { failed = true; break; }
+      if (apiData === ABORTED || apiData === UNREACHABLE) { failed = true; break; }
       if (!apiData) { failed = true; if (apiAuthFailed.value || isApiRateLimited()) break; continue; }
 
       if (apiData.status === 1 && apiData?.data?.length > 0) {
@@ -542,7 +614,8 @@ export const getCurrencyRate = async (forceUpdate = false) => {
         return {
           ...item,
           currency_rate: bid,
-          currencyRateUpdatedAt: currentDatetime
+          currencyRateUpdatedAt: currentDatetime,
+          ...missesReset(item, 'currencyRateMisses')
         };
       }else if(!needsUpdate(item)){
         return item;
@@ -551,7 +624,8 @@ export const getCurrencyRate = async (forceUpdate = false) => {
         return {
           ...item,
           currency_rate: currencyRate,
-          ...freshStamp
+          ...freshStamp,
+          ...(failed || !item.currency ? {} : missesAdd(item, 'currencyRateMisses'))
         };
       }
     });

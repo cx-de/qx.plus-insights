@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow } from '@/utils/alert-utils';
+import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow, alertSameAccounts } from '@/utils/alert-utils';
 import { accountCombineRows } from '@/utils/account-utils';
 
 const row = (over: any = {}) => ({
@@ -146,6 +146,24 @@ describe('alertsNewlyPending', () => {
     expect(alertsNewlyPending([alert({ status: 1 })], [alert()])).toBe(true);
     expect(alertsNewlyPending([alert()], [alert({ alert_value: '11.00' })])).toBe(true);
     expect(alertsNewlyPending([alert(), alert({ id: 'a2' })], [alert()])).toBe(false);
+  });
+});
+
+describe('alertSameAccounts', () => {
+  const combined = alert({ account_id: '', combined: true, combined_accounts: ['90000001', '90000002'] });
+  const shown = (accounts: string[]) => ({ ...row({ account_id: '' }), isCombined: true, combined_accounts: accounts });
+
+  it('compares the account set of combined alerts, in any order', () => {
+    expect(alertSameAccounts(combined, shown(['90000002', '90000001']))).toBe(true);
+    expect(alertSameAccounts(combined, shown(['90000001', '90000002', '90000003']))).toBe(false);
+  });
+
+  it('keeps single, legacy and total alerts apart', () => {
+    expect(alertSameAccounts(alert(), row())).toBe(true);
+    expect(alertSameAccounts(alert(), row({ account_id: '90000002' }))).toBe(false);
+    expect(alertSameAccounts(alert({ account_id: undefined }), row())).toBe(false);
+    expect(alertSameAccounts(combined, row({ account_id: '' }))).toBe(false);
+    expect(alertSameAccounts({ type: 'total' }, {})).toBe(true);
   });
 });
 

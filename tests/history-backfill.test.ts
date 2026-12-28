@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { mergeBackfill, backfillDailyTotals } from '@/utils/history-backfill-utils';
-import { apiKey, apiAuthFailed } from '@/utils/helper';
+import { mergeBackfill, backfillAfterPrices, backfillDailyTotals } from '@/utils/history-backfill-utils';
+import { apiKey, apiAuthFailed, apiRateLimit } from '@/utils/helper';
 
 const TODAY = '2026-11-30';
 
@@ -61,6 +61,14 @@ describe('mergeBackfill', () => {
 });
 
 describe('backfillDailyTotals', () => {
+  // Unmetered budget check before the paid calls; the mocks below count the paid ones only.
+  let usage: any;
+  const stubFeed = (feed: any) => vi.stubGlobal('fetch', async (url: any, init: any) => (String(url).endsWith('/usage')
+    ? new Response(JSON.stringify({ success: true, data: usage })) : feed(url, init)));
+  const closesOf = (...rows: any[]) => new Response(JSON.stringify({ status: 1, data: rows.map(([date, close]) => ({ date, close })) }));
+  const idOf = (url: any) => new URL(String(url)).searchParams.get('isin') || new URL(String(url)).searchParams.get('wkn');
+  const daily = async () => await storage.getItem('local:DAILY_TOTAL') as any[];
+
   beforeEach(() => {
     fakeBrowser.reset();
     vi.useFakeTimers({ toFake: ['Date'] });
@@ -68,6 +76,8 @@ describe('backfillDailyTotals', () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     apiKey.value = 'qxp_test';
     apiAuthFailed.value = false;
+    apiRateLimit.value = null;
+    usage = { window: { used: 0, limit: 200 }, today: { used: 0, limit: 33600 } };
   });
 
   afterEach(() => {
@@ -80,7 +90,7 @@ describe('backfillDailyTotals', () => {
     await storage.setItem('local:MAIN_LIST', [share, { ...share, account_id: '90000003' }]);
     await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ status: 1, data: [{ date: '2026-11-23', close: 11 }] })));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFeed(fetchMock);
 
     await backfillDailyTotals();
     await backfillDailyTotals();
@@ -104,7 +114,7 @@ describe('backfillDailyTotals', () => {
     // No close on the 24th (a holiday), so that day stays missing after the run.
     const body = { status: 1, data: ['2026-11-20', '2026-11-23', '2026-11-25', '2026-11-26'].map((date) => ({ date, close: 11 })) };
     const fetchMock = vi.fn(async () => new Response(JSON.stringify(body)));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFeed(fetchMock);
 
     await backfillDailyTotals();
     vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
@@ -122,7 +132,7 @@ describe('backfillDailyTotals', () => {
     // Only the 24th is missing, and the feed has no prices for it.
     await storage.setItem('local:DAILY_TOTAL', ['2026-11-20', '2026-11-23', '2026-11-25', '2026-11-26', '2026-11-27'].map((date) => ({ date, total: 1, accounts: {} })));
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ success: false, error: 'not_found', message: 'No price history for this instrument in that range.' }), { status: 404 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFeed(fetchMock);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await backfillDailyTotals();
@@ -147,7 +157,7 @@ describe('backfillDailyTotals', () => {
     await storage.setItem('local:MAIN_LIST', [share]);
     await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ success: false, error: 'upstream_error' }), { status: 502 }));
-    vi.stubGlobal('fetch', fetchMock);
+    stubFeed(fetchMock);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await backfillDailyTotals();
@@ -158,15 +168,120 @@ describe('backfillDailyTotals', () => {
     expect(await storage.getItem('local:HISTORY_BACKFILL_COVERED')).toBeNull();
   });
 
+  describe('with two products', () => {
+    const other = { ...share, isin: 'DE0000000002', wkn: 'CCCCCC', stocks_owned: 1, total_value: 500 };
+    beforeEach(async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      await storage.setItem('local:MAIN_LIST', [share, other]);
+      await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);
+    });
+
+    it('stores no day until every product held then has its history, and pays for each once', async () => {
+      let down = true;
+      const feed = vi.fn(async (url: any) => (idOf(url) === 'DE0000000001' ? closesOf(['2026-11-23', 11])
+        : down ? new Response('{}', { status: 502 }) : closesOf(['2026-11-23', 100])));
+      stubFeed(feed);
+      await backfillDailyTotals();
+      // Today's 500 must not stand in for the product whose history failed.
+      expect((await daily()).map(d => d.date)).toEqual(['2026-11-27']);
+
+      down = false;
+      vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+      await backfillDailyTotals();
+      expect((await daily())[0]).toMatchObject({ date: '2026-11-23', total: 210 });
+      // The first product is only asked for the new day.
+      const again = feed.mock.calls.filter(([url]) => idOf(url) === 'DE0000000001').map(([url]) => new URL(String(url)).searchParams.get('mintime'));
+      expect(again[1]).toBe(String(Date.parse('2026-11-27T12:00:00Z') / 1000));
+      expect(await storage.getItem('local:HISTORY_BACKFILL_PENDING')).toBeNull();
+    });
+
+    it('still fills days on which the failed product was not held yet', async () => {
+      await storage.setItem('local:MAIN_LIST', [share, { ...other, purchase_dates: ['2026-11-25'] }]);
+      stubFeed(vi.fn(async (url: any) => (idOf(url) === 'DE0000000001' ? closesOf(['2026-11-23', 11], ['2026-11-26', 12]) : new Response('{}', { status: 502 }))));
+      await backfillDailyTotals();
+      expect((await daily()).map(d => d.date)).toEqual(['2026-11-23', '2026-11-27']);
+    });
+
+    it('gives up on a product after three failed days, so it cannot block the history forever', async () => {
+      const feed = vi.fn(async (url: any) => (idOf(url) === 'DE0000000001' ? closesOf(['2026-11-23', 11]) : new Response('{}', { status: 502 })));
+      stubFeed(feed);
+      for (const day of ['2026-11-30', '2026-12-01', '2026-12-02']) {
+        vi.setSystemTime(new Date(`${day}T10:00:00Z`));
+        await backfillDailyTotals();
+      }
+      expect((await daily()).find(d => d.date === '2026-11-23')?.total).toBe(610);
+    });
+
+    it('leaves half of the API window to live prices and continues later', async () => {
+      const feed = vi.fn(async () => {
+        usage.window.used++;
+        return closesOf(['2026-11-23', 11]);
+      });
+      stubFeed(feed);
+      usage.window = { used: 99, limit: 200 };
+      expect(await backfillDailyTotals()).toBe('more');
+      expect(feed).toHaveBeenCalledTimes(1);
+      expect((await daily()).map(d => d.date)).toEqual(['2026-11-27']);
+
+      usage.window = { used: 0, limit: 200 };
+      expect(await backfillDailyTotals()).toBe('done');
+      expect(feed).toHaveBeenCalledTimes(2);
+      expect((await daily())[0]).toMatchObject({ date: '2026-11-23', total: 121 });
+    });
+
+    it('asks for nothing when the usage is unknown', async () => {
+      const feed = vi.fn();
+      stubFeed(feed);
+      usage = null;
+      await backfillDailyTotals();
+      expect(feed).not.toHaveBeenCalled();
+      expect(await storage.getItem('local:HISTORY_BACKFILL_AT')).toBeNull();
+    });
+  });
+
   it('does nothing without an API key', async () => {
     apiKey.value = '';
     const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
+    stubFeed(fetchMock);
     await storage.setItem('local:MAIN_LIST', [share]);
 
     await backfillDailyTotals();
 
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await storage.getItem('local:HISTORY_BACKFILL_AT')).toBeNull();
+  });
+
+  it('waits for live prices and the API limit, and stops with the page', async () => {
+    vi.useRealTimers();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(`${TODAY}T10:00:00Z`));
+    const feed = vi.fn(async () => closesOf(['2026-11-23', 11]));
+    stubFeed(feed);
+    await storage.setItem('local:MAIN_LIST', [share]);
+    await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);
+
+    const stop = backfillAfterPrices();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(feed).not.toHaveBeenCalled();
+
+    const priced = { ...share, priceUpdatedAt: new Date().toISOString() };
+    await storage.setItem('local:MAIN_LIST', [priced]);
+    apiRateLimit.value = { until: Date.now() + 15_000 };
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(feed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(feed).toHaveBeenCalledTimes(1);
+    stop();
+
+    await storage.removeItem('local:HISTORY_BACKFILL_AT');
+    await storage.removeItem('local:HISTORY_BACKFILL_COVERED');
+    await storage.setItem('local:DAILY_TOTAL', [{ date: '2026-11-27', total: 1, accounts: {} }]);
+    await storage.setItem('local:MAIN_LIST', [share]);
+    const stopEarly = backfillAfterPrices();
+    await vi.advanceTimersByTimeAsync(5_000);
+    stopEarly();
+    await storage.setItem('local:MAIN_LIST', [priced]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(feed).toHaveBeenCalledTimes(1);
   });
 });

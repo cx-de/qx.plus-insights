@@ -6,6 +6,8 @@ const HOLIDAYS_KEY = 'local:MARKET_HOLIDAYS';
 const FAIL_BACKOFF_MS = 15 * 60 * 1000;
 // Holidays are planned months ahead; a few checks a day still catch an unplanned closure the same day.
 const RECHECK_MS = 6 * 60 * 60 * 1000;
+// Longer than any closure, so a holiday inside the current one is never forgotten.
+const KEEP_PAST_MS = 14 * 24 * 60 * 60 * 1000;
 const berlinDay = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Berlin', year: 'numeric', month: '2-digit', day: '2-digit' });
 
 let holidays = new Set<string>();
@@ -57,7 +59,11 @@ async function refreshOnce(now:Date) {
 
   const dates = await fetchMarketHolidays();
   if (dates) {
-    const list = { dates, checked_at: now.getTime() };
+    // The server lists today and later only; without yesterday's holiday one closure looked like two and was fetched again.
+    const today = berlinDay.format(now);
+    const keepFrom = berlinDay.format(new Date(now.getTime() - KEEP_PAST_MS));
+    const past = (Array.isArray(stored?.dates) ? stored.dates : []).filter((date:any) => date < today && date >= keepFrom);
+    const list = { dates: [...new Set([...past, ...dates])], checked_at: now.getTime() };
     await storage.setItem(HOLIDAYS_KEY, list);
     return applyHolidays(list);
   }

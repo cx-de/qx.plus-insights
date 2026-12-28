@@ -168,6 +168,14 @@ export function alertMatchesRow(alert:any, item:any) {
   return accountKeyOf(item) === accountKeyOf(alert);
 }
 
+// For the duplicate check. Strict, unlike alertMatchesRow: a legacy account-less alert must not block the same alert for a second account.
+export function alertSameAccounts(alert:any, item:any) {
+  if (!!alert?.combined !== !!item?.isCombined) return false;
+  // Combined rows have no account_id, so only the account set tells them apart.
+  if (alert?.combined) return alertMatchesRow(alert, item);
+  return (alert?.account_id ?? '') === (item?.account_id ?? '') && (alert?.broker ?? '') === (item?.broker ?? '');
+}
+
 // The accounts are fixed at creation; one selling out leaves the rest, so the alert keeps watching what is left.
 export function alertCombinedRow(alert:any, rows:any) {
   const accounts = alert?.combined_accounts || [];

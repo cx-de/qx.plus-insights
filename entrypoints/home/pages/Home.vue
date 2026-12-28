@@ -14,13 +14,14 @@
         </Button>
       </div>
 
-      <div v-if="listUpdatedAt" class="flex items-center gap-3">
-        <span class="text-xs tabular-nums"
+      <!-- Not tied to the update time: before the first price Reload is needed most -->
+      <div v-if="canReload" class="flex items-center gap-3">
+        <span v-if="listUpdatedAt" class="text-xs tabular-nums"
           :class="apiAuthFailed ? 'text-destructive' : 'text-muted-foreground'">
           {{ $t('update_at') }}: {{ formatTimestamp(listUpdatedAt) }}
           <template v-if="apiAuthFailed">({{ $t('stale') }})</template>
         </span>
-        <Button @click="reloadProductData()" variant="outline" size="sm"
+        <Button @click="reloadProductData(true)" variant="outline" size="sm"
           :disabled="isPriceLoading">
           <RefreshCcw class="motion-reduce:animate-none"
             :class="{ 'animate-spin opacity-50': isPriceLoading }" />
@@ -136,12 +137,12 @@
 
               <TabsContent value="gainers" class="flex-1">
                 <MoversList :items="gainers" :is-empty="allGainers.length==0" tone="gain" :loading="isPriceLoading"
-                  :isin-link="isinLink" :link-for="formattedISINLink" @reload="reloadProductData()" />
+                  :isin-link="isinLink" :link-for="formattedISINLink" @reload="reloadProductData(true)" />
               </TabsContent>
 
               <TabsContent value="losers" class="flex-1">
                 <MoversList :items="losers" :is-empty="allLosers.length==0" tone="loss" :loading="isPriceLoading"
-                  :isin-link="isinLink" :link-for="formattedISINLink" @reload="reloadProductData()" />
+                  :isin-link="isinLink" :link-for="formattedISINLink" @reload="reloadProductData(true)" />
               </TabsContent>
 
             </Tabs>
@@ -184,8 +185,9 @@ import ChartCard from '~/components/ChartCard.vue'
 import MoversList from '~/components/MoversList.vue'
 import { useToast } from '@/components/ui/toast/use-toast'
 
-import { apiAuthFailed, getApiKey, getLatestData, numberToGerman, formatMonthYear, todayIso, isDerivativeType } from '~/utils/helper';
-import { reloadPriceData, abortPriceRequests } from '~/utils/price-data-utils'
+import { apiKey, apiAuthFailed, isApiRateLimited, getApiKey, getLatestData, numberToGerman, formatMonthYear, todayIso, isDerivativeType } from '~/utils/helper';
+import { reloadPriceData, reloadBlockedNotice, abortPriceRequests } from '~/utils/price-data-utils'
+import { onPricesDue } from '~/utils/price-refresh-utils'
 import { chartPalette, chartTokenColor, chartCashColor, chartOnThemeChange } from '~/utils/chart-colors-utils';
 
 import { Skeleton } from '@/components/ui/skeleton'
@@ -343,7 +345,7 @@ const centerTextPlugin = {
 
 ChartJS.register(Title, Tooltip, Legend, ArcElement, centerTextPlugin)
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const { toast } = useToast();
 document.title = t('home');
 const listData = ref<any[]>([]);
@@ -1177,6 +1179,7 @@ const isLoadingAssetChart = ref(true);
 const hasChartData = (data:any) => !!data?.datasets?.length && data.datasets[0].data.length > 0;
 const isinLink = ref('');
 const listUpdatedAt = ref<any>('');
+const canReload = computed(() => !!listUpdatedAt.value || (!!apiKey.value && allRecords.value.length > 0));
 let priceInterval:any =null;
 
 const initialLoad = async ()=>{
@@ -1253,11 +1256,24 @@ const connectBroker = async () => {
 
 const loadCount = ref(0);
 const isPriceLoading = ref(false);
-const reloadProductData = async() =>{
+// force means the Reload button: it skips the interval and says why nothing happened; automatic refreshes stay silent.
+const reloadProductData = async(force = false) =>{
+  // Two passes at once would charge every position twice.
+  if (isPriceLoading.value) return;
   isPriceLoading.value = true;
 
   try {
-    await reloadPriceData();
+    const notice = force ? await reloadBlockedNotice(t, locale.value) : null;
+    if (notice) {
+      toast(notice);
+      return;
+    }
+    const arrived = await reloadPriceData(force);
+    if (isLeaving) return;
+    // The limit and key banners already explain their failures.
+    if (force && !arrived && !isApiRateLimited() && !apiAuthFailed.value) {
+      toast({ title: t('reload_failed'), description: t('reload_failed_hint'), variant: 'destructive' });
+    }
     await initialLoad();
     updateAllChartsData();
     // The geography map is not a vue-chartjs component, so it needs its own refresh.
@@ -1390,6 +1406,8 @@ const loadCountryChart = async () =>{
 
 }
 
+const startPriceWatch = onPricesDue(() => reloadProductData());
+
 onMounted( async() => {
   await getLatestData();
   await getApiKey();
@@ -1408,9 +1426,11 @@ onMounted( async() => {
   const priceUpdateDuration = Number(settings?.price_duration) > 0 ? Number(settings.price_duration) : 30;
   if(apiKey.value){
     priceInterval = setInterval(async()=>{
-      if(isPriceLoading.value) return false;
       await reloadProductData();
     }, priceUpdateDuration * 60 * 1000);
+    // Without this the first request waits a whole interval, so a weekend open kept showing prices from before the last close.
+    reloadProductData();
+    startPriceWatch();
   }
 
 });
