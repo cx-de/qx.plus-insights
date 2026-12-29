@@ -2,7 +2,7 @@
   "name": "qx-plus-insights",
   "description": "QX+ Insights browser extension: extra market data and portfolio insights for German online brokers.",
   "private": true,
-  "version": "2.12.4",
+  "version": "2.12.5",
   "type": "module",
   "engines": {
     "node": ">=22"
