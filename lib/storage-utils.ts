@@ -12,10 +12,15 @@ const arrayKeys = ['local:MAIN_LIST', 'local:LIST_DATA', 'local:ALERTS', 'local:
 // Credentials and server-controlled or device state: never written to a backup file, never taken from one.
 // The flatex probe trio stays together: a hash from this device with an account from the file would mislabel positions.
 // PRICES_UPDATED_AT is this device's last pass; a copied stamp would hold back the background alert refresh.
-const privateKeys = ['local:api_key', 'local:api_auth_failed', 'local:api_auth_failed_at', 'local:api_auth_fail_count',
+const privateKeys = ['local:api_key', 'local:api_auth_failed', 'local:api_auth_failed_at', 'local:api_auth_fail_count', 'local:api_auth_reason',
   'local:flatexProbedToken', 'local:flatexProbedTokenHash', 'local:flatexProbedAccount', 'local:flatexProbeFailedAt', 'local:flatexUserSync',
   'local:VERSION_CHECK', 'local:api_rate_limit', 'local:UPDATE_SNOOZE', 'local:VERSION_CHECK_FAIL', 'local:UPDATE_READY', 'local:REOPEN_DASHBOARD', 'local:ACCOUNT_SNOOZE', 'local:FLATEX_SYNC_LOCK',
-  'local:ALERT_EVENTS', 'local:LANG', 'local:PRICES_UPDATED_AT'];
+  'local:ALERT_EVENTS', 'local:LANG', 'local:PRICES_UPDATED_AT',
+  'local:MARKET_HOLIDAYS'];
+// Describe this device's DAILY_TOTAL, so they are wiped with it: kept over a reset or import, its days were never filled again.
+const historyKeys = ['local:HISTORY_BACKFILL_AT', 'local:HISTORY_BACKFILL_COVERED', 'local:HISTORY_BACKFILL_PENDING'];
+// Never written to a backup file, never taken from one.
+const unsharedKeys = [...privateKeys, ...historyKeys];
 const privateSettings = ['telegram_bot_token', 'telegram_channel_id'];
 // Display preferences: exported like portfolio data, but a demo wipe or a backup that lacks them keeps this device's copy.
 const keptPreferences = ['local:COLUMN_LABELS'];
@@ -49,7 +54,7 @@ async function getAllData() {
   const snapshot = await storage.snapshot('local');
   const extension = Object.entries(snapshot)
     .map(([key, value]) => ({ key: `local:${key}`, value }))
-    .filter(item => !privateKeys.includes(item.key))
+    .filter(item => !unsharedKeys.includes(item.key))
     .map(item => (item.key === 'local:settings' ? { ...item, value: withoutPrivateSettings(item.value) } : item));
 
   const localData: Record<string, any> = {};
@@ -185,7 +190,7 @@ export async function importAll(file: File) {
   // A restore, not a merge: keys absent from the backup would otherwise mix two portfolios.
   await storage.clear('local');
   const entries = parsed.extension
-    .filter((item: any) => item?.key && !privateKeys.includes(item.key) && item.value !== null && item.value !== undefined)
+    .filter((item: any) => item?.key && !unsharedKeys.includes(item.key) && item.value !== null && item.value !== undefined)
     .map((item: any) => (item.key === 'local:settings' ? { ...item, value: sanitizeSettings(item.value, currentSettings) } : item))
     // Cleaned, not rejected: a broken header name is no reason to fail a whole portfolio restore.
     .map((item: any) => (item.key === 'local:COLUMN_LABELS' ? { ...item, value: columnLabelsNormalize(item.value) } : item));
@@ -243,7 +248,6 @@ export async function importAll(file: File) {
 
 // Extension storage only, so content scripts can call it: their localStorage is the broker page's, not ours.
 export async function storageClearKeepPrivate() {
-  console.log('storageClearKeepPrivate');
   const kept = await storage.getItems([...privateKeys, ...keptPreferences] as any);
   const currentSettings: any = await storage.getItem('local:settings');
   // Telegram credentials sit inside settings, not in privateKeys; carry them over as importAll does.
@@ -258,7 +262,6 @@ export async function storageClearKeepPrivate() {
 
 // Back to a fresh install, minus the API key and the user's language and theme; removes loaded sample data.
 export async function resetAll() {
-  console.log('resetAll');
   await storageClearKeepPrivate();
   const keepLocal = ['theme'].map(key => [key, localStorage.getItem(key)]);
   localStorage.clear();

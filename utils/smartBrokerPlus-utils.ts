@@ -9,7 +9,6 @@ const broker = "Smartbroker+";
 let currentAccountId:any = null;
 
 async function smartBrokerSyncUser() {
-  console.log("smartBrokerSyncUser");
   try {
     const stored = await chrome.storage.local.get({ CUR_SMARTBROKERID: null });
     // Only safe while this broker has one account; see accountMayFallback. The
@@ -41,7 +40,6 @@ async function smartBrokerSyncUser() {
 }
 
 async function addSyncButtonOnSmartBroker() {
-  console.log("addSyncButtonOnSmartBroker");
 
   const exportBtn = document.querySelector('[data-testid="PageHeaderFinance"]');
   const container = exportBtn?.parentElement;
@@ -58,7 +56,6 @@ async function addSyncButtonOnSmartBroker() {
 }
 
 function addCustomRowHeaderSmartBroker() {
-  console.log("addCustomRowHeaderSmartBroker");
   
   const header = document.querySelector('[data-testid="depot-sorting-header"]');
   if (!header) return;
@@ -78,7 +75,6 @@ function addCustomRowHeaderSmartBroker() {
 }
 
 async function updateCustomRowDataSmartBroker(){
-  console.log("updateCustomRowDataSmartBroker");
 
   const result = await chrome.storage.local.get(['MAIN_LIST']) || [];
   if (!result.MAIN_LIST?.length) return;
@@ -124,7 +120,6 @@ const smartBrokerIsinFromCard = (aTag:any) =>{
 }
 
 function checkIfStocksLoaded(){
-  console.log("checkIfStocksLoaded")
     const stockRow = document.querySelector("main > div div a");
     if(stockRow){
         let ISIN = smartBrokerIsinFromCard(stockRow);
@@ -138,7 +133,6 @@ function checkIfStocksLoaded(){
 
 //Get All Stock Data
 function smartBrokerGetAllStockData(){
-    console.log("smartBrokerGetAllStockData")
     //all stocks in an array
     const allStocksPurchased = Array.from(document.querySelectorAll("[data-testid='depot-asset-card']"));
     
@@ -219,7 +213,6 @@ export async function smartBrokerSaveDataToLocalStorage(){
 
     // Rows with no account_id would merge into the wrong account.
     if (!currentAccountId) {
-      console.log("smartbroker: account id unknown, skipping save");
       return false;
     }
 
@@ -233,14 +226,12 @@ export async function smartBrokerSaveDataToLocalStorage(){
       const freshSmartBroker = smartBrokerGetAllStockData();
       // Never persist an empty scrape: getLatestData would read every position as sold.
       if (!freshSmartBroker.length) {
-        console.log("smartbroker: no rows scraped, skipping save to avoid wiping SMART_BROKER_PLUS");
         return false;
       }
       const storedSmartBroker = await chrome.storage.local.get(['SMART_BROKER_PLUS']);
       await chrome.storage.local.set({
         [`SMART_BROKER_PLUS`]: accountReplaceRows(storedSmartBroker.SMART_BROKER_PLUS, freshSmartBroker, broker, currentAccountId)
       });
-      console.log("smartbroker: Saved Data To Local Storage!");
       return true;
     }else if(checkSmartBrokerDashboardPage()){
       const card = document.querySelector('[data-testid="portfolio-Verrechnungskonto"]')?.closest("a");
@@ -249,7 +240,6 @@ export async function smartBrokerSaveDataToLocalStorage(){
       const accountBalance = germanToNumer(balanceText.split(' ')[0]);
       // A masked or not-yet-rendered balance must not overwrite the stored cash with 0 or NaN.
       if (!balanceText || isNaN(accountBalance)) {
-        console.log("smartbroker: cash not readable, skipping save");
         return false;
       }
 
@@ -287,7 +277,6 @@ export async function smartBrokerSaveDataToLocalStorage(){
       await chrome.storage.local.set({ SMART_BROKER_PLUS: currentData });
       return true;
     }else{
-      console.log("Can't update data, not on stocks page...");
       return false;
     }
   }catch (err) {

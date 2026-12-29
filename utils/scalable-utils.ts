@@ -197,8 +197,6 @@ async function scalableSyncUser() {
       currentAccountId = await accountDetect(broker, pageId);
       accountPending = !currentAccountId;
       if (currentAccountId) await chrome.storage.local.set({ CUR_SCALABLEID: currentAccountId });
-    } else {
-      console.log('scalableSyncUser id not found');
     }
   } catch (err) {
     // Last known id stays in the module snapshot; a parse failure must not blank it.
@@ -290,7 +288,6 @@ function scalableIsOwnCash(row:any, portfolioId:any) {
 
 // Step 2 of a sync, before positions: a position waiting for its buy-in must never hold the balance back.
 async function scalableSaveCash(cash:any, portfolioId:any) {
-  console.log('scalableSaveCash', cash !== null ? 'found' : 'not found');
   if (!currentAccountId || cash === null) return false;
   const stored = (await chrome.storage.local.get(['SCALABLE'])).SCALABLE || [];
   const oldCash = stored.find((r:any) => scalableIsOwnCash(r, portfolioId));
@@ -302,7 +299,6 @@ async function scalableSaveCash(cash:any, portfolioId:any) {
 // Step 3: positions only. Returns the number saved, or null when nothing was written.
 // trusted: the caller has seen this list settle, so a shorter list really means a sale.
 async function scalableSaveRows(list:any[], portfolioId:any, trusted = false) {
-  console.log('scalableSaveRows', list.length);
   // An empty list may just be a slow render, so it never wipes positions.
   if (!currentAccountId || !list.length) return null;
   const stored = (await chrome.storage.local.get(['SCALABLE'])).SCALABLE || [];
@@ -312,7 +308,6 @@ async function scalableSaveRows(list:any[], portfolioId:any, trusted = false) {
   if (!trusted && list.length < storedPositions) {
     if (shrinkSeen[portfolioId] !== list.length) {
       shrinkSeen[portfolioId] = list.length;
-      console.log('scalable: shorter list, waiting for the next tick to confirm', list.length, storedPositions);
       return null;
     }
   }
@@ -355,7 +350,6 @@ async function scalableSaveRows(list:any[], portfolioId:any, trusted = false) {
     });
   }
   if (!rows.length) {
-    console.log('scalable: no position has a buy-in yet, skipping positions', missing);
     return null;
   }
 
@@ -366,7 +360,6 @@ async function scalableSaveRows(list:any[], portfolioId:any, trusted = false) {
     [r.isin, r.stock_name, r.stocks_owned, r.total_entry_value, r.bid, r.purchase_date]).sort());
   if (figures(fresh) === figures(own)) return rows.length;
   await chrome.storage.local.set({ SCALABLE: accountReplaceRows(stored, fresh, broker, currentAccountId, portfolioId) });
-  console.log('scalable: Saved Data To Local Storage!', rows.length, missing);
   return rows.length;
 }
 
@@ -412,14 +405,12 @@ async function scalableReadPositionByClick(isin:any, expectedRows:number) {
     await sleep(800);
     position = scalableReadPositionFor(document, isin) || position;
   }
-  console.log('scalableReadPositionByClick', position ? 'hit' : 'miss');
   if (window.location.pathname.startsWith('/broker/security')) history.back();
   return { position, back: !!(await scalableWaitFor(() => scalableListReady(expectedRows), NAV_WAIT_MS)) };
 }
 
 // Runs from the button on /broker. Returns { saved, missing }.
 async function scalableSync(onProgress:any = () => {}) {
-  console.log('scalableSync 1/3 user');
   await scalableSyncUser();
   if (accountPending) throw new Error('account pending');
   if (!currentAccountId) throw new Error('account id unknown');
@@ -427,19 +418,15 @@ async function scalableSync(onProgress:any = () => {}) {
   const portfolioId = new URLSearchParams(window.location.search).get('portfolioId');
   if (!scalableOnBrokerPage() || !portfolioId) throw new Error('not on the broker page');
 
-  console.log('scalableSync 2/3 cash');
   await scalableSaveCash(scalableReadCash(document), portfolioId);
 
-  console.log('scalableSync 3/3 portfolio');
   const list = await scalableSettledList();
   const cache = await scalableLoadCache();
   const needed = list.filter((row:any) => !scalableEntryFresh(cache[scalablePositionKey(portfolioId, row.isin)], row));
-  console.log('scalableSync positions', list.length, needed.length);
 
   let missing = 0;
   for (const [index, row] of needed.entries()) {
     if (syncCancelled) {
-      console.log('scalableSync cancelled');
       missing += needed.length - index;
       break;
     }
@@ -449,7 +436,6 @@ async function scalableSync(onProgress:any = () => {}) {
     else missing++;
     // Stranded off the list: stop opening pages, but still save what was read.
     if (!back) {
-      console.log('scalableSync could not return to the list');
       missing += needed.length - index - 1;
       break;
     }
@@ -596,12 +582,10 @@ async function scalableDebug() {
     cached: Object.keys(await scalableLoadCache()).length,
     storedRows: ((await chrome.storage.local.get(['SCALABLE'])).SCALABLE || []).length,
   };
-  console.log("qxScalableDebug", JSON.stringify(report, null, 2));
   return report;
 }
 
 export async function mainScalable() {
-  console.log("mainScalable");
   (window as any).qxScalableDebug = scalableDebug;
   scalableRenderSyncButton();
   if (syncInFlight) return;

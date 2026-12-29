@@ -29,7 +29,6 @@ function consorsBankAppendSyncButton(parent:any) {
 }
 
 async function addSyncButtonOnConsorsBank(){
-  console.log("addSyncButtonOnConsorsBank")
   if (consorsBankIsAccountOverview()) {
     // The empty flex box beside "Ihre Konten im Überblick" is the page's own action slot.
     const slot = document.querySelector('h1.h2')?.parentElement?.querySelector('.flex.middle-xs.flex-gap-s');
@@ -49,7 +48,6 @@ async function addSyncButtonOnConsorsBank(){
 }
 
 function addCustomRowHeaderConsorsBank(){
-  console.log("addCustomRowHeaderConsorsBank");
   
   // Select the sticky header row
   const headerRow = document.querySelector('.tablecards-row-descriptions[data-type="sticky-header"]');
@@ -57,7 +55,6 @@ function addCustomRowHeaderConsorsBank(){
 
   // Avoid duplicates: if custom header already exists, do nothing
   if (headerRow.querySelector('.custom-col')) {
-    console.log('Custom columns already added. Skipping...');
     return;
   }
 
@@ -77,7 +74,6 @@ function addCustomRowHeaderConsorsBank(){
 }
 
 async function updateCustomRowDataConsorsBank(){
-  console.log("updateCustomRowDataConsorsBank");
 
   const result = await chrome.storage.local.get(['MAIN_LIST']) || [];
   const accountRows = await accountOwnRows(result.MAIN_LIST || [], broker, currentAccountId);
@@ -93,7 +89,6 @@ async function updateCustomRowDataConsorsBank(){
     
     const headerRows = document.querySelectorAll('.tablecards-row');
     if (!headerRows) {
-      console.log("updateCustomRowDataConsorsBank No rows ");
       return false;
     }
     
@@ -101,13 +96,11 @@ async function updateCustomRowDataConsorsBank(){
       const headerCells = headerRow.querySelectorAll('.tablecards-cell');
       
       if (headerRow.querySelector('.custom_colValue')) {
-        console.log('Custom columns already added. Skipping...');
         return;
       }
 
       const wknElement = headerRow.querySelector('[label="WKN"]');
       const currentWKN = wknElement ? wknElement.getAttribute('ui-value') : null;
-      console.log("consorsBankUpdateCustomRowData currentWKN",currentWKN);
       const currentStock = data.find(item => item.wkn === currentWKN);
       if(!currentStock){ return; }
       
@@ -134,7 +127,6 @@ async function updateCustomRowDataConsorsBank(){
 }
 
 async function syncConsorsBankUser() {
-  console.log("syncConsorsBankUser");
   try {
     const stored = await chrome.storage.local.get({ CUR_CONSORSBANKID: null });
     // Only safe while this broker has one account; see accountMayFallback. With
@@ -148,7 +140,6 @@ async function syncConsorsBankUser() {
     const userInfo = JSON.parse(userInfoString);
     const currentSessionId = userInfo.userId;
     if (!currentSessionId) {
-      console.log('syncConsorsBankUser not found in cookies');
       return currentAccountId;
     }
 
@@ -195,7 +186,6 @@ function consorsBankReadCash(doc:any = document) {
 
 // Same-origin hidden frame: the depot page has no cash, and the Angular overview only renders in a browser.
 async function consorsBankReadCashViaFrame() {
-  console.log("consorsBankReadCashViaFrame");
   const iframe = document.createElement('iframe');
   iframe.setAttribute('aria-hidden', 'true');
   iframe.setAttribute('tabindex', '-1');
@@ -212,13 +202,11 @@ async function consorsBankReadCashViaFrame() {
         doc = iframe.contentDocument;
       } catch (err) {
         /* cross-origin means framing is blocked; no retry will change that */
-        console.log("consorsbank: overview frame blocked");
         return null;
       }
       const balance = doc ? consorsBankReadCash(doc) : null;
       if (balance !== null) return balance;
     }
-    console.log("consorsbank: overview frame timed out");
     return null;
   } finally {
     iframe.remove();
@@ -226,9 +214,7 @@ async function consorsBankReadCashViaFrame() {
 }
 
 async function consorsBankSaveCash(balance:any = consorsBankReadCash()) {
-  console.log("consorsBankSaveCash");
   if (balance === null) {
-    console.log("consorsbank: no Verrechnungskonto balance found, skipping cash save");
     return;
   }
   const stored = await chrome.storage.local.get(['consorsBank']);
@@ -261,18 +247,15 @@ async function consorsBankSaveCash(balance:any = consorsBankReadCash()) {
     });
   }
   await chrome.storage.local.set({ consorsBank: currentData });
-  console.log("consorsbank: Saved Cash To Local Storage!");
 }
 
 // Save data on Chrome Storage for the grouped page
 async function consorsBankSaveDataToLocalStorage() {
-  console.log("consorsBankSaveDataToLocalStorage")
   try {
     await syncConsorsBankUser();
 
     // Rows with no account_id would merge into the wrong account.
     if (!currentAccountId) {
-      console.log("consorsbank: account id unknown, skipping save");
       return false;
     }
 
@@ -282,7 +265,6 @@ async function consorsBankSaveDataToLocalStorage() {
     }
 
     if (consorsBankDepositPortfolio()) {
-      console.log("consorsBankSaveDataToLocalStorage isOnStocksPage");
 
       const result = await chrome.storage.local.get(['consorsBank']);
       const consorsBankData = result.consorsBank || [];
@@ -290,7 +272,6 @@ async function consorsBankSaveDataToLocalStorage() {
 
       // Never persist an empty scrape: getLatestData would read every position as sold.
       if (!latestConsorsBankData.length) {
-        console.log("consorsbank: no rows scraped, skipping save to avoid wiping consorsBank");
         return false;
       }
 
@@ -300,7 +281,6 @@ async function consorsBankSaveDataToLocalStorage() {
         [`consorsBank`]: accountReplaceRows(consorsBankData, latestConsorsBankData, broker, currentAccountId, depotNo)
       });
 
-      console.log("Saved Data To Local Storage!");
       return true;
     }
   } catch (err) {
@@ -311,7 +291,6 @@ async function consorsBankSaveDataToLocalStorage() {
 
 // Button only: loading the overview frame on every 10s tick would hammer the bank.
 async function consorsBankSyncWithCash() {
-  console.log("consorsBankSyncWithCash");
   await consorsBankSaveDataToLocalStorage();
   if (!currentAccountId) return false;
   // The save above already read the page; only an unrendered table is left to report.
@@ -401,12 +380,10 @@ function consorsBankGetAllStockData() {
     });
     // A partial scrape would replace good rows, so wait for the next tick instead.
     if (incomplete) {
-      console.log("consorsBankGetAllStockData incomplete rows", incomplete);
       return [];
     }
     return data;
   }else{
-    console.log("consorsBankGetAllStockData no depotNo");
     // Callers immediately read .length; falling off the end returned undefined.
     return [];
   }

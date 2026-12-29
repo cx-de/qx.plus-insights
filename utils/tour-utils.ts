@@ -89,7 +89,6 @@ export async function tourSyncDone() {
     const stored = await chrome.storage.local.get(['TOUR', broker.rowsKey]);
     const rows = stored[broker.rowsKey];
     const saved = (Array.isArray(rows) ? rows : []).some((r:any) => r?.broker === broker.name);
-    console.log('tourSyncDone', key, stored.TOUR?.step, saved);
     if (stored.TOUR?.broker !== key || stored.TOUR.step !== 'sync' || !saved) return;
     finishedHere = true;
     await tourSet('finish');
@@ -278,7 +277,6 @@ export async function tourTick(ctx:any) {
 
     await ensureTourUi(ctx);
     if (step !== shownStep) {
-      console.log('tourTick', key, step);
       renderTourCard(ctx, key, step, TOUR.lang, tourSummary(rows, broker.name, stored[broker.idKey]));
       shownStep = step;
     }

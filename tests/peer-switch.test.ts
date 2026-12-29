@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { peerSwitchBest } from '../utils/peer-switch-utils';
+import { peerSwitchBest, withProductDetails } from '../utils/peer-switch-utils';
 
 const row = { wkn: 'LB6MWK', bid: 33.36, ask: 33.37, stocks_owned: 1545, ratio: 1 };
 const peers = [
@@ -68,5 +68,22 @@ describe('peerSwitchBest', () => {
     expect(peerSwitchBest({ ...row, bid: 0 }, peers)).toBeNull();
     expect(peerSwitchBest({ ...row, stocks_owned: 0 }, peers)).toBeNull();
     expect(peerSwitchBest(row, [{ wkn: 'X' }, { wkn: 'Y', ask: '' }])).toBeNull();
+  });
+});
+
+describe('withProductDetails', () => {
+  const price = { wkn: 'UR3F3A', bid: '116.88', ask: '117.36', timestamp: '2026-12-02T21:51:21', currency: 'EUR' };
+
+  it('keeps the /price quote when the product row carries empty price keys', () => {
+    const merged = withProductDetails(price, { wkn: 'UR3F3A', ratio: 1, bid: null, ask: null, timestamp: null });
+    expect(merged).toMatchObject({ bid: '116.88', ask: '117.36', timestamp: '2026-12-02T21:51:21', ratio: 1 });
+  });
+
+  it('takes the product details for a peer without a /price row', () => {
+    expect(withProductDetails({ wkn: 'LB6USW' }, { wkn: 'LB6USW', ratio: 0.1, currency: 'USD' })).toEqual({ wkn: 'LB6USW', ratio: 0.1, currency: 'USD' });
+  });
+
+  it('returns the price row unchanged without product data', () => {
+    expect(withProductDetails(price, undefined)).toBe(price);
   });
 });

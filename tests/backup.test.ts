@@ -184,6 +184,30 @@ describe('storageClearKeepPrivate', () => {
   });
 });
 
+describe('history backfill markers', () => {
+  const markers = [
+    { key: 'local:HISTORY_BACKFILL_AT', value: '2026-11-30' },
+    { key: 'local:HISTORY_BACKFILL_COVERED', value: { 'isin:DE0000000001': { from: '2026-11-20', to: '2026-11-27' } } },
+    { key: 'local:HISTORY_BACKFILL_PENDING', value: { closes: {}, fails: {} } },
+  ] as any[];
+  const left = async () => (await storage.getItems(markers.map(m => m.key))).filter(m => m.value !== null);
+
+  // They describe the DAILY_TOTAL that was just wiped; kept, its days were never filled again.
+  it('go with the history on a reset', async () => {
+    await storage.setItems(markers);
+    await storageClearKeepPrivate();
+    expect(await left()).toEqual([]);
+  });
+
+  it('are neither kept nor taken from the file on import, nor exported', async () => {
+    await storage.setItems(markers);
+    await importAll(backupFile({ extension: [{ key: 'local:MAIN_LIST', value: [{ wkn: 'X' }] }, ...markers] }));
+    expect(await left()).toEqual([]);
+    await storage.setItems(markers);
+    expect((await exportedBackup()).extension.filter((item: any) => item.key.includes('HISTORY_BACKFILL'))).toEqual([]);
+  });
+});
+
 describe('contentSampleGate', () => {
   const confirm = vi.fn();
   beforeEach(() => {

@@ -2,8 +2,8 @@ import { browser, storage } from '#imports';
 import en from '~/entrypoints/home/locales/en.json';
 import de from '~/entrypoints/home/locales/de.json';
 import { escapeHtml, germanToNumer, getApiKey, isApiRateLimited, isCashRow, isDerivativeType, isFeedBlocked, numberToGerman, sendTelegramMessage, unitPriceToGerman } from './helper';
-import { accountKeyOf, accountPositionKey } from './account-utils';
-import { refreshPricesHeadless } from './price-data-utils';
+import { accountCombineRows, accountKeyOf, accountPositionKey } from './account-utils';
+import { PAYOUT_LAG_DAYS, refreshPricesHeadless } from './price-data-utils';
 import { languageGet } from './language-utils';
 
 export const TOTAL_COLUMNS = [
@@ -56,17 +56,16 @@ export function sumTotals(rows:any) {
     ? ((totals.total_value / totals.total_entry_value) - 1) * 100 : 0;
 
   // Weighted by total_value, not position_percentage: that one is portfolio-wide and wrong under a filter
-  let weightSum = 0, distSum = 0, sidewaysSum = 0;
+  let weightSum = 0, distSum = 0;
   for (const row of rows) {
     if (!isDerivativeType(row.type) || row.stock_name === 'Cash') continue;
     const weight = parseFloat(row.total_value);
     if (!(weight > 0)) continue;
     weightSum += weight;
     distSum += (parseFloat(row.distance_to_the_cap) || 0) * weight;
-    sidewaysSum += (parseFloat(row.sideways_return_pa) || 0) * weight;
   }
   totals.distance_to_the_cap = weightSum ? distSum / weightSum : 0;
-  totals.sideways_return_pa = weightSum ? sidewaysSum / weightSum : 0;
+  totals.sideways_return_pa = sidewaysReturnPaTotal(rows);
 
   // Same formula as the per-row badge in PeerProductsCard
   totals.peer_members = rows.reduce((sum:number, row:any) =>
@@ -76,6 +75,33 @@ export function sumTotals(rows:any) {
     totals[key] = parseFloat(totals[key]).toFixed(2);
   }
   return totals;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+// All rows as one compounded position: averaging per-row p.a. overstates short tenors and understates hedges
+export function sidewaysReturnPaTotal(rows:any[], now:Date = new Date()) {
+  const today = new Date(now).setHours(0, 0, 0, 0);
+  let sumValue = 0, sumFuture = 0, sumValueYears = 0;
+  for (const row of rows ?? []) {
+    if (!row?.valuation_date || !isDerivativeType(row.type) || row.stock_name === 'Cash') continue;
+    const value = parseFloat(row.total_value);
+    const future = parseFloat(row.future_total_value);
+    if (!(value > 0) || !(future >= 0)) continue;
+    // A 0 future value is only a loss once the row shows it; before that the underlying quote is missing
+    if (future === 0 && !(parseFloat(row.sideways_return_pa) < 0)) continue;
+    // Same day count as the column in price-data-utils.ts (round: DST makes local midnights 23 or 25 h apart)
+    const daysUntilPayout = Math.round(
+      (new Date(row.valuation_date).setHours(0, 0, 0, 0) - today) / MS_PER_DAY
+    ) + PAYOUT_LAG_DAYS;
+    if (!(daysUntilPayout > 0)) continue;
+    sumValue += value;
+    sumFuture += future;
+    sumValueYears += value * daysUntilPayout / 365;
+  }
+  if (!(sumValue > 0) || !(sumValueYears > 0)) return 0;
+  const years = sumValueYears / sumValue;
+  return (Math.pow(sumFuture / sumValue, 1 / years) - 1) * 100;
 }
 
 export function computeGroupTotals(items:any, totalAll:any) {
@@ -127,12 +153,35 @@ export function computeGroupTotals(items:any, totalAll:any) {
 // Alerts written before the multi-account key carry no account, so they keep
 // matching on wkn alone rather than going silent.
 export function alertMatchesRow(alert:any, item:any) {
+  // Before the legacy path: a combined alert has no account_id and would otherwise match every account's row.
+  if (alert?.combined) {
+    if (!item?.isCombined || alert.broker !== item.broker) return false;
+    const want = alert.combined_accounts || [];
+    const have = item.combined_accounts || [];
+    return want.length === have.length && want.every((id:any) => have.includes(id));
+  }
   if (!alert?.account_id) return true;
   // A combined row stands for all its accounts, so any child's alert shows on it.
   if (item?.isCombined) {
     return alert.broker === item.broker && (item.combined_accounts || []).includes(alert.account_id);
   }
   return accountKeyOf(item) === accountKeyOf(alert);
+}
+
+// For the duplicate check. Strict, unlike alertMatchesRow: a legacy account-less alert must not block the same alert for a second account.
+export function alertSameAccounts(alert:any, item:any) {
+  if (!!alert?.combined !== !!item?.isCombined) return false;
+  // Combined rows have no account_id, so only the account set tells them apart.
+  if (alert?.combined) return alertMatchesRow(alert, item);
+  return (alert?.account_id ?? '') === (item?.account_id ?? '') && (alert?.broker ?? '') === (item?.broker ?? '');
+}
+
+// The accounts are fixed at creation; one selling out leaves the rest, so the alert keeps watching what is left.
+export function alertCombinedRow(alert:any, rows:any) {
+  const accounts = alert?.combined_accounts || [];
+  const held = (Array.isArray(rows) ? rows : []).filter((i:any) => i.broker === alert.broker
+    && i.wkn === alert.type_id && i.stock_name === alert.stock_name && accounts.includes(i.account_id));
+  return accountCombineRows(held)[0];
 }
 
 function isConditionSatisfied(current:number, condition:string, target:number) {
@@ -174,7 +223,9 @@ export function evaluateAlerts(alerts:any, mainList:any, listData:any) {
     if (!alert || alert.status === 1) continue;
 
     let item:any;
-    if (alert.type === 'stock') {
+    if (alert.type === 'stock' && alert.combined) {
+      item = alertCombinedRow(alert, rows);
+    } else if (alert.type === 'stock') {
       item = rows.find((i:any) => i.wkn === alert.type_id && i.stock_name === alert.stock_name && alertMatchesRow(alert, i));
     } else if (alert.type === 'total') {
       total ??= sumTotals(rows);
@@ -245,7 +296,6 @@ async function alertCheckPass() {
   // Read last, right before the write, so an alert deleted or edited meanwhile is not fired.
   const alerts:any[] = await storage.getItem('local:ALERTS') || [];
   const matches = evaluateAlerts(alerts, mainList, listData);
-  console.log('runAlertCheck', matches.length);
   if (!matches.length) return;
 
   // Completed before any side effect: a worker killed mid-send must not fire these again.
@@ -328,7 +378,7 @@ function hasPendingAlerts(alerts:any) {
 // Identity plus condition, so an edit that re-arms an alert counts as new while a status flip does not.
 const pendingSignatures = (alerts:any) => new Set((Array.isArray(alerts) ? alerts : [])
   .filter((a:any) => a && a.status !== 1)
-  .map((a:any) => JSON.stringify([a.id, a.type, a.type_id, a.account_id, a.field, a.condition, a.alert_value])));
+  .map((a:any) => JSON.stringify([a.id, a.type, a.type_id, a.account_id, !!a.combined, a.field, a.condition, a.alert_value])));
 
 // True when a create, edit or re-arm left an alert pending that was not pending before.
 export function alertsNewlyPending(oldAlerts:any, newAlerts:any) {
@@ -361,6 +411,5 @@ export async function alertPriceTick() {
   if (Date.now() - last < minutes * 60_000 * 0.9) return false;
   await getApiKey();
   if (isFeedBlocked() || isApiRateLimited()) return false;
-  console.log('alertPriceTick');
   return refreshPricesHeadless({ peers: false });
 }

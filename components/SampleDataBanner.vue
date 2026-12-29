@@ -27,13 +27,11 @@ const isSample = ref(false);
 
 // Reload either way: every page holds the sample rows in memory.
 async function remove() {
-  console.log('SampleDataBanner remove');
   await resetAll();
   location.reload();
 }
 
 async function connect() {
-  console.log('SampleDataBanner connect');
   await resetAll();
   await chrome.storage.local.set({ TOUR: { broker: null, step: 'choose' } });
   location.reload();

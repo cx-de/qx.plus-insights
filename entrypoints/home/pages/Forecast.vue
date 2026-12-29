@@ -600,7 +600,11 @@ import {
   calculateFutureTotalValue,
   todayIso,
   currencyRateText,
+  apiKey,
+  getApiKey,
 } from '~/utils/helper'
+import { abortPriceRequests, pricesDue, reloadPriceData } from '~/utils/price-data-utils'
+import { onPricesDue } from '~/utils/price-refresh-utils'
 import { virtualPutRow, virtualPutSigma, virtualPutValidate } from '~/utils/virtual-put-utils'
 
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -692,7 +696,6 @@ function readForecastRange() {
 }
 
 function selectRange(range:any) {
-  console.log("selectRange", range);
   selectedRange.value = range;
   try {
     localStorage.setItem('forecastRange', range);
@@ -1169,7 +1172,6 @@ function readShowReinvest() {
 }
 
 function setShowReinvest(value:any) {
-  console.log("setShowReinvest", value);
   showReinvest.value = !!value;
   try {
     localStorage.setItem('forecastShowReinvest', showReinvest.value ? '1' : '0');
@@ -1869,7 +1871,6 @@ const excludeSuggestions = computed(() => {
 });
 
 async function updateExcludedWkns() {
-  console.log("updateExcludedWkns", excludedWkns.value);
   await storage.setItem('local:SCENARIO_EXCLUDED_WKNS', [...excludedWkns.value]);
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
@@ -1997,7 +1998,6 @@ function virtualPutsContribution(scenario:any, date:any) {
 }
 
 async function updateVirtualPuts() {
-  console.log("updateVirtualPuts", virtualPuts.value.length);
   await storage.setItem('local:SCENARIO_VIRTUAL_PUTS', deepCloneReactiveData(virtualPuts.value));
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
@@ -2022,7 +2022,6 @@ async function addVirtualPut() {
     // An edit is a re-buy at the new price, so the premium date moves to today as well.
     created_at: todayIso(),
   };
-  console.log("addVirtualPut", put.underlying_name, !!original);
 
   const error = virtualPutValidate(put, startOfToday());
   if (error) {
@@ -2656,7 +2655,6 @@ const isChartEmpty = computed(() => !isLoading.value
 
 // Getrennt draws one line set per account, so the chart must be rebuilt too.
 const onCombineChange = async () => {
-  console.log("onCombineChange", accountViewCombined.value);
   recalculateDatapoints();
   if (isExportSheet.value) await loadForecastData();
 };
@@ -2692,7 +2690,48 @@ watch(isLoading, (loading) => {
 const stopThemeWatch = chartOnThemeChange(applyChartTheme);
 onUnmounted(stopThemeWatch);
 
-onMounted(loadForecast);
+let priceInterval: ReturnType<typeof setInterval> | null = null;
+let isPriceRefreshing = false;
+let isLeaving = false;
+
+// Opened directly, this page has no Home or List visit before it, so it must fetch prices itself.
+const refreshPrices = async () => {
+  if (isPriceRefreshing || isLeaving) return;
+  isPriceRefreshing = true;
+  try {
+    // Checked first: a pass with nothing to fetch would still redraw the chart.
+    if (!await pricesDue() || !await reloadPriceData() || isLeaving) return;
+    // Prices only, not loadForecast: open scenario edits must survive a refresh.
+    listData.value = accountViewFilter(await storage.getItem('local:MAIN_LIST') || []);
+    dailyTotals.value = await storage.getItem('local:DAILY_TOTAL') || [];
+    recalculateDatapoints();
+    if (isExportSheet.value) await loadForecastData();
+  } catch (err) {
+    // the stored values stay on screen; the next interval retries
+    console.error('refreshPrices error:', err);
+  } finally {
+    isPriceRefreshing = false;
+  }
+};
+
+const startPriceWatch = onPricesDue(refreshPrices);
+
+onMounted(async () => {
+  await loadForecast();
+  await getApiKey();
+  const settings = await storage.getItem<any>('local:settings');
+  if (isLeaving || !apiKey.value) return;
+  const minutes = Number(settings?.price_duration) > 0 ? Number(settings.price_duration) : 30;
+  priceInterval = setInterval(refreshPrices, minutes * 60_000);
+  void refreshPrices();
+  startPriceWatch();
+});
+
+onBeforeUnmount(() => {
+  isLeaving = true;
+  if (priceInterval !== null) clearInterval(priceInterval);
+  abortPriceRequests();
+});
 </script>
 
 <style scoped>

@@ -71,6 +71,8 @@ describe('getPriceData', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-21T12:00:00Z'));
     apiKey.value = 'qxp_test';
+    // Checked today already, so the mocked fetch sees the two price chunks only.
+    await storage.setItem('local:MARKET_HOLIDAYS', { dates: [], checked_at: Date.now() });
     const isins = Array.from({ length: 21 }, (_, i) => `DE00090000${String(i).padStart(2, '0')}`);
     await storage.setItem('local:MAIN_LIST', isins.map(isin => row({ type: 'stock', isin, wkn: isin.slice(-6), bid: 1 })));
     const fetchMock = vi.fn()

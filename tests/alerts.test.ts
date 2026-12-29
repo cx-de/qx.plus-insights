@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick } from '@/utils/alert-utils';
+import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow, alertSameAccounts } from '@/utils/alert-utils';
+import { accountCombineRows } from '@/utils/account-utils';
 
 const row = (over: any = {}) => ({
   broker: 'flatex', account_id: '90000001', wkn: 'AAA111', isin: 'DE000AAA1111', stock_name: 'Alpha',
@@ -78,6 +79,38 @@ describe('evaluateAlerts', () => {
   });
 });
 
+describe('combined alerts', () => {
+  const lossAlert = (over: any = {}) => alert({
+    field: 'profit_loss_price', condition: '<', alert_value: '0',
+    account_id: '', combined: true, combined_accounts: ['90000001', '90000002'], ...over,
+  });
+  const rows = (a: number, b: number) => [
+    row({ profit_loss_price: a }),
+    row({ account_id: '90000002', profit_loss_price: b }),
+  ];
+
+  it('fires on the summed figure, not on one account', () => {
+    const matches = evaluateAlerts([lossAlert()], rows(-50, 20), []);
+    expect(matches).toHaveLength(1);
+    expect(matches[0].currentValue).toBe(-30);
+    expect(evaluateAlerts([lossAlert()], rows(-50, 80), [])).toEqual([]);
+  });
+
+  it('ignores accounts outside its fixed set and keeps watching after one sells out', () => {
+    const third = row({ account_id: '90000003', profit_loss_price: 500 });
+    expect(evaluateAlerts([lossAlert()], [...rows(-50, 20), third], [])).toHaveLength(1);
+    expect(evaluateAlerts([lossAlert()], [row({ profit_loss_price: -5 })], [])[0].currentValue).toBe(-5);
+  });
+
+  it('shows only on the combined row with the same accounts', () => {
+    const [combined] = accountCombineRows(rows(-50, 20));
+    expect(alertMatchesRow(lossAlert(), combined)).toBe(true);
+    expect(alertMatchesRow(lossAlert(), row())).toBe(false);
+    expect(alertMatchesRow(lossAlert({ combined_accounts: ['90000001'] }), combined)).toBe(false);
+    expect(alertMatchesRow(alert({ account_id: undefined, broker: undefined }), row())).toBe(true);
+  });
+});
+
 describe('runAlertCheck', () => {
   it('completes each match once, even when called twice at once', async () => {
     await storage.setItem('local:MAIN_LIST', [row()]);
@@ -113,6 +146,24 @@ describe('alertsNewlyPending', () => {
     expect(alertsNewlyPending([alert({ status: 1 })], [alert()])).toBe(true);
     expect(alertsNewlyPending([alert()], [alert({ alert_value: '11.00' })])).toBe(true);
     expect(alertsNewlyPending([alert(), alert({ id: 'a2' })], [alert()])).toBe(false);
+  });
+});
+
+describe('alertSameAccounts', () => {
+  const combined = alert({ account_id: '', combined: true, combined_accounts: ['90000001', '90000002'] });
+  const shown = (accounts: string[]) => ({ ...row({ account_id: '' }), isCombined: true, combined_accounts: accounts });
+
+  it('compares the account set of combined alerts, in any order', () => {
+    expect(alertSameAccounts(combined, shown(['90000002', '90000001']))).toBe(true);
+    expect(alertSameAccounts(combined, shown(['90000001', '90000002', '90000003']))).toBe(false);
+  });
+
+  it('keeps single, legacy and total alerts apart', () => {
+    expect(alertSameAccounts(alert(), row())).toBe(true);
+    expect(alertSameAccounts(alert(), row({ account_id: '90000002' }))).toBe(false);
+    expect(alertSameAccounts(alert({ account_id: undefined }), row())).toBe(false);
+    expect(alertSameAccounts(combined, row({ account_id: '' }))).toBe(false);
+    expect(alertSameAccounts({ type: 'total' }, {})).toBe(true);
   });
 });
 

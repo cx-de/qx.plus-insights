@@ -39,7 +39,6 @@ export const ACCOUNT_BROKERS = Object.keys(CUR_ID_KEYS);
 
 // Sample data must not hand its fake ids to the scrapers: with one account per broker they fall back to it.
 export async function accountClearCurrentIds() {
-  console.log('accountClearCurrentIds');
   await storage.removeItems(Object.values(CUR_ID_KEYS));
 }
 
@@ -68,7 +67,6 @@ export const accountViewCombined = ref<boolean>(false);
 
 // Called from home/main.ts before mount, never at import: background and content scripts load this file too.
 export function accountViewLoad() {
-  console.log("accountViewLoad");
   try {
     // Combined first, so corrupt selection JSON cannot reset the combine switch too.
     accountViewCombined.value = localStorage.getItem('accountViewCombined') === 'true';
@@ -220,6 +218,8 @@ function accountCombineBucket(children:any) {
   row.isCombined = true;
   row.combined_count = children.length;
   row.combined_accounts = children.map((c:any) => c.account_id);
+  // The way back to the stored rows: selection and group removal act on these, never on the combined row.
+  row.combined_keys = children.map((c:any) => accountRowKey(c));
   return row;
 }
 
@@ -267,7 +267,6 @@ export async function accountList() {
 }
 
 async function accountRegister(broker:any, accountId:any) {
-  console.log("accountRegister", broker);
   if (!broker) return [];
 
   const rows = await accountList();
@@ -308,7 +307,6 @@ async function accountRegister(broker:any, accountId:any) {
 }
 
 async function accountRemove(broker:any, accountId:any) {
-  console.log("accountRemove", broker);
   const rows = await accountList();
   const kept = rows.filter((r:any) => !(r.broker === broker && r.account_id === accountId));
   await storage.setItem(ACCOUNTS_KEY, kept);
@@ -339,7 +337,6 @@ function accountWalkRows(entries:any, visit:any) {
 
 // Adopts rows left unattributed by migration once the broker's real id is known.
 async function accountStampBlankRows(broker:any, accountId:any) {
-  console.log("accountStampBlankRows", broker);
   for (const key of ROW_STORES) {
     const rows = await storage.getItem(key);
     const touched = accountWalkRows(rows, (row:any) => {
@@ -392,14 +389,12 @@ async function accountPendingList() {
 async function accountPendingAdd(broker:any, accountId:any) {
   const rows = await accountPendingList();
   if (rows.some((r:any) => r.broker === broker && r.account_id === accountId)) return rows;
-  console.log("accountPendingAdd", broker);
   rows.push({ broker, account_id: accountId, detected_at: new Date().toISOString() });
   await storage.setItem(PENDING_KEY, rows);
   return rows;
 }
 
 async function accountPendingRemove(broker:any, accountId:any) {
-  console.log("accountPendingRemove", broker);
   const rows = await accountPendingList();
   const kept = rows.filter((r:any) => !(r.broker === broker && r.account_id === accountId));
   await storage.setItem(PENDING_KEY, kept);
@@ -409,7 +404,6 @@ async function accountPendingRemove(broker:any, accountId:any) {
 // Extension storage, not localStorage: the content script and the popup have separate
 // localStorage, which is why the old flatexSnoozeUntil removal never actually worked.
 export async function accountSnooze(broker:any, accountId:any) {
-  console.log("accountSnooze", broker);
   const map:any = (await storage.getItem(SNOOZE_KEY)) || {};
   map[`${broker}::${accountId}`] = Date.now() + SNOOZE_MS;
   await storage.setItem(SNOOZE_KEY, map);
@@ -447,7 +441,6 @@ export async function accountNextPrompt() {
 // Migration could only see deposite_number for Consors, so its real customer id would
 // otherwise look like a brand-new account and pop a prompt the user never caused.
 async function accountRekey(broker:any, oldId:any, newId:any) {
-  console.log("accountRekey", broker);
   for (const key of ROW_STORES) {
     const rows = await storage.getItem(key);
     const touched = accountWalkRows(rows, (row:any) => {
@@ -481,7 +474,6 @@ async function accountRekey(broker:any, oldId:any, newId:any) {
 
 // Without this a rekeyed account loses its Forecast history under the account filter.
 async function accountRekeyDailyTotals(oldKey:any, newKey:any) {
-  console.log("accountRekeyDailyTotals");
   const days = await storage.getItem('local:DAILY_TOTAL');
   if (!Array.isArray(days)) return;
   let touched = false;
@@ -507,7 +499,6 @@ async function accountEditHistory(edit:any) {
     if (next !== true) entry.accounts = next;
     touched = true;
   }
-  console.log("accountEditHistory touched", touched);
   if (touched) await storage.setItem('local:portfolio_history', history);
 }
 
@@ -531,7 +522,6 @@ export async function accountDetect(broker:any, accountId:any, legacyId:any = un
   // Demo accounts are fake: a real id must neither prompt against them nor join the registry.
   // null freezes the save like a pending prompt; only a confirmed Sync click (contentSampleGate) clears the demo.
   if (await storage.getItem('local:SAMPLE_DATA')) {
-    console.log('accountDetect: sample data loaded, skipping', broker);
     return null;
   }
   const accounts = await accountList();
@@ -571,7 +561,6 @@ export async function accountDetect(broker:any, accountId:any, legacyId:any = un
 }
 
 export async function accountAccept(broker:any, accountId:any) {
-  console.log("accountAccept", broker);
   await accountRegister(broker, accountId);
   await accountPendingRemove(broker, accountId);
   await accountSnoozeClear(broker, accountId);
@@ -627,7 +616,6 @@ export async function accountReconcile() {
 
     // Deliberately does not bump accountsVersion: the watcher that reloads accounts
     // calls this, and bumping here would re-enter it.
-    if (changed) console.log("accountReconcile repaired");
     return changed;
   } catch (err) {
     // Reconciling is a repair pass; a failure must not stop the picker rendering.
@@ -663,7 +651,6 @@ function accountPruneRows(entries:any, broker:any, accountId:any) {
 // Replace deletes one account, never the whole portfolio - clearAllStockData wiped
 // every broker, so switching a flatex login also destroyed Consors and Wikifolio data.
 export async function accountClearData(broker:any, accountId:any) {
-  console.log("accountClearData", broker);
   try {
     for (const key of ROW_STORES) {
       const kept = accountPruneRows(await storage.getItem(key), broker, accountId);
@@ -753,7 +740,6 @@ export async function accountMigrate() {
   try {
     const schema = await storage.getItem(SCHEMA_KEY);
     if (schema === SCHEMA_VERSION) return false;
-    console.log("accountMigrate", schema);
 
     const legacyIds = await accountLegacyIds();
     const seen:any = {};
@@ -783,7 +769,6 @@ export async function accountMigrate() {
     }
 
     await storage.setItem(SCHEMA_KEY, SCHEMA_VERSION);
-    console.log("accountMigrate done");
     return true;
   } catch (err) {
     // Migration is best-effort: a throw here must not stop scraping or the popup from loading.

@@ -186,14 +186,12 @@ export default defineContentScript({
     }
 
     async function mainFlatex() {
-      console.log("mainFlatex")
       addThirdRowHeader("Derivatetyp (Basiswert / Lieferung / Quanto / Ratio)",
         "Bewertungstag", "Cap", "Zielwert",
         "", "G/V Ziel €", "G/V Ziel p.a. (abs.) %", "Basiswert-Kurs");
       
 
       if (!window.location.href.includes("overviewFormAction.do")) {
-        console.log("HTML Structure changed or not on the right page...");
         return false;
       }
 
@@ -215,12 +213,10 @@ export default defineContentScript({
     }
 
     async function mainSmartBrokerPlus() {
-      console.log("mainSmartBrokerPlus")
       await smartBrokerSaveDataToLocalStorage();
     }
 
     async function mainWikiFolio() {
-      console.log("mainWikiFolio")
       // Every tick: the header renders late, and a one-shot add found no container.
       addSyncButtonOnWikifolio();
 
@@ -231,7 +227,6 @@ export default defineContentScript({
     // Top frame only: the flatex Kaufdatum sync runs a hidden iframe, and two frames
     // migrating at once both read-modify-write ACCOUNTS and lose each other's entries.
     if (window.self !== window.top) {
-      console.log("content: not the top frame, skipping");
       return;
     }
 
@@ -272,7 +267,6 @@ export default defineContentScript({
         if (flatexSyncState.inlineInFlight || !e.isTrusted) return;
         const target = (e.target as HTMLElement).closest('.BlockSelectionItem');
         if (target) {
-          console.log('BlockSelectionItem toggled');
           ctx.setTimeout(paintFlatex, 1500);
         }
       }, { capture: true });
@@ -283,7 +277,6 @@ export default defineContentScript({
       // Delegated: re-attaching to the select on every change stacked one extra mainConsorsBank() run per event.
       ctx.addEventListener(document, 'change', (event) => {
         if (!(event.target as Element)?.matches?.('select[data-type="accountSelect"]')) return;
-        console.log('consorsAccountSelect changed');
         mainConsorsBank().catch((err) => console.error('mainConsorsBank error:', err));
       });
 

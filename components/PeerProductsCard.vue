@@ -80,6 +80,7 @@ import {
 
 import { sortableHeader } from '~/utils/table-utils';
 import { getPeerPrices } from '~/utils/price-data-utils';
+import { withProductDetails } from '~/utils/peer-switch-utils';
 
 import { computed, h, ref } from 'vue'
 import { useNow } from '@vueuse/core'
@@ -139,7 +140,7 @@ const getPeersPriceData = async () => {
 
 // Sequential: the /price pass rebuilds the rows, so running it after /products dropped the ratio.
 const loadPeers = async () => {
-  // Each open starts at Brief ASC again: a header click from the last hover must not stick.
+  // Each open starts at hom. Brief ASC again: a header click from the last hover must not stick.
   sorting.value = [...DEFAULT_SORT];
   await getPeersPriceData();
   await getPeerProductData();
@@ -188,6 +189,23 @@ const columns = [
     },
   },
   {
+    // Ask × ratio: peers with different ratios compare on one scale; missing either sorts last.
+    id: 'hom_ask',
+    accessorFn: (row:any) => {
+      const ask = Number.parseFloat(row.ask);
+      const ratio = Number.parseFloat(row.ratio);
+      return ask > 0 && ratio > 0 ? ask * ratio : undefined;
+    },
+    sortingFn: priceSort,
+    sortUndefined: 'last' as const,
+    header: ({ column }:any) => getSortingHeader(column, 'hom_ask'),
+    cell: ({ row }:any) => {
+      const value = row.getValue('hom_ask');
+      const formatted = value === undefined ? '-' : new Intl.NumberFormat('de-DE').format(value);
+      return h('div', { class: 'text-right font-medium' }, formatted)
+    },
+  },
+  {
     accessorKey: 'ratio',
     header: ({ column }:any) => getSortingHeader(column, 'ratio'),
     cell: ({ row }:any) => {
@@ -195,6 +213,16 @@ const columns = [
       const formatted = (value == null || value === '') ? '-' : formatRatio(value);
       return h('div', { class: 'text-right font-medium' }, formatted)
     }
+  },
+  {
+    // Feed sends cash/physical/unknown; unknown shows as "-".
+    accessorKey: 'settlement',
+    header: ({ column }:any) => getSortingHeader(column, 'settlement'),
+    cell: ({ row }:any) => {
+      const v = String(row.getValue('settlement') ?? '').trim().toLowerCase();
+      const formatted = v === 'physical' ? t('dc_physical') : v === 'cash' ? t('dc_cash') : '-';
+      return h('div', { class: 'font-medium' }, formatted)
+    },
   },
   {
     accessorKey: 'timestamp',
@@ -206,8 +234,8 @@ const columns = [
   },
 ];
 
-// Cheapest switch first; the header still re-sorts.
-const DEFAULT_SORT: SortingState = [{ id: 'ask', desc: false }];
+// Cheapest per ratio-adjusted ask first: peers can differ in ratio. The header still re-sorts.
+const DEFAULT_SORT: SortingState = [{ id: 'hom_ask', desc: false }];
 const sorting = ref<SortingState>([...DEFAULT_SORT])
 const columnFilters = ref<ColumnFiltersState>([])
 
@@ -241,7 +269,6 @@ const getPeerProductData = async () => {
   peerProducts.value = await storage.getItem('local:PEER_PRODUCTS') || [];
   
   const today = todayIso();
-  console.log("getPeerProductData peerProducts",peerProducts.value);
   
     // Normalize peer members to array
   const allPeerMembers = Array.isArray(props.peer_members)
@@ -257,7 +284,6 @@ const getPeerProductData = async () => {
     return !match || match.lastUpdated !== today;
   });
 
-  console.log("getPeerProductData wknList",wknList);
   const chunkSize = 10;
   const wknChunks = chunkArray(wknList, chunkSize);
   let allApiData:any[] = [];
@@ -267,7 +293,7 @@ const getPeerProductData = async () => {
   try {
     for (const chunk of wknChunks) {
       const wknParam = chunk.join(',');
-      const url = `${apiBaseUrl}products?wkn=${encodeURIComponent(wknParam)}`;
+      const url = `${apiBaseUrl}products?wkn=${encodeURIComponent(wknParam)}&src=peer`;
       const apiData = await fetchFeed(url);
       if (!apiData) { if (apiAuthFailed.value || isApiRateLimited()) break; continue; }
 
@@ -280,9 +306,6 @@ const getPeerProductData = async () => {
       allApiData.map(product => [product.wkn, { ...product, lastUpdated: today }])
     );
     
-    console.log("getPeerProductData apiMap", apiMap);
-    console.log("getPeerProductData apiMap Object", Object.values(apiMap));
-    console.log("getPeerProductData peerProducts length", peerProducts.value.length);
     
     if(peerProducts.value.length === 0){
       peerProducts.value = Object.values(apiMap);
@@ -307,12 +330,10 @@ const getPeerProductData = async () => {
 
     }
 
-    console.log("getPeerProductData peerProducts update", peerProducts.value);
     
     // Every hover runs this now, so only write when the feed actually answered.
     if (allApiData.length) {
       const clonedData = deepCloneReactiveData(peerProducts.value);
-      console.log("getPeerProductData clonedData",clonedData);
       await storage.setItem('local:PEER_PRODUCTS',clonedData);
     }
     
@@ -320,8 +341,7 @@ const getPeerProductData = async () => {
     //so peers missing from /price still appear (enriched from /products where possible).
     products.value = allPeerMembers.map((wkn:any) => {
       const existing = products.value.find(p => p.wkn === wkn) ?? { wkn };
-      const productData = peerProducts.value.find(peerItem => peerItem.wkn === wkn);
-      return productData ? { ...existing, ...productData } : existing;
+      return withProductDetails(existing, peerProducts.value.find(peerItem => peerItem.wkn === wkn));
     });
 
   } catch (err) {

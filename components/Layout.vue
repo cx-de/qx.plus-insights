@@ -75,6 +75,7 @@
   import {computed, ref} from "vue";
   
   import { applyTheme, getApiKey, saveDailyTotal, todayIso } from '~/utils/helper'
+  import { backfillAfterPrices } from '~/utils/history-backfill-utils'
   import ApiKeyNotice from '~/components/ApiKeyNotice.vue'
   import SampleDataBanner from '~/components/SampleDataBanner.vue'
   import SupportWidget from '~/components/SupportWidget.vue'
@@ -145,7 +146,6 @@
   });
   
 async function savePortfolioHistory() {
-    console.log("savePortfolioHistory");
     
     const maxDays = 30;
     const history:any = (await storage.getItem('local:portfolio_history')) || [];
@@ -226,6 +226,8 @@ async function savePortfolioHistory() {
 
 let historyInterval:any = null;
 let authInterval:any = null;
+let stopBackfill: (() => void) | null = null;
+let isUnmounted = false;
 onMounted( async() => {
   // Before the await, or an unmount during it would leave the listener behind.
   darkScheme.addEventListener('change', onSchemeChange);
@@ -238,13 +240,17 @@ onMounted( async() => {
   // getApiKey re-checks a rejected key once its cooldown passes, so an open dashboard heals without a reload.
   authInterval = setInterval(getApiKey, MINUTE * 2);
 
-  //daily total
-  saveDailyTotal();
+  //daily total, then estimated closes for the days the dashboard was not opened
+  saveDailyTotal()
+    .catch((err) => { /* the chart keeps its real snapshots */ console.error('saveDailyTotal error:', err); })
+    .then(() => { if (!isUnmounted) stopBackfill = backfillAfterPrices(); });
 });
 
 onUnmounted(() => {
   clearInterval(historyInterval);
   clearInterval(authInterval);
+  isUnmounted = true;
+  stopBackfill?.();
   darkScheme.removeEventListener('change', onSchemeChange);
 });
   

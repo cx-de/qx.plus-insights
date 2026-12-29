@@ -35,9 +35,8 @@ async function fetchVersionInfo() {
     const result:any = await response.json().catch(() => /* non-JSON error page, treated as no answer */ null);
     if (!response.ok || result?.success !== true) return null;
     return result.data;
-  } catch (err:any) {
+  } catch {
     /* offline or timed out: expected, the cached answer stands in */
-    console.warn('fetchVersionInfo failed:', err?.name || err);
     return null;
   }
 }
@@ -82,7 +81,6 @@ export async function versionNextUpdate() {
     const same = server?.latest_version === ready;
     info = { ...(same ? server : {}), current_version: installedVersion(), update_available: true, latest_version: ready, ready: true };
   }
-  console.log('versionNextUpdate', info?.latest_version, info?.force, !!info?.ready);
   if (!info) return null;
   if (info.force) return info;
   const snooze:any = await storage.getItem(SNOOZE_KEY);
@@ -92,7 +90,6 @@ export async function versionNextUpdate() {
 
 // Per version, so a newer release than the snoozed one shows again straight away.
 export async function versionSnooze(version:any) {
-  console.log('versionSnooze', version);
   await storage.setItem(SNOOZE_KEY, { version, until: Date.now() + SNOOZE_MS });
 }
 
@@ -145,7 +142,6 @@ export async function versionRetryUpdate() {
 // Background, on runtime.onUpdateAvailable: the browser has the update but waits while the extension is busy.
 // Apply it at once only when nobody uses the extension; an open dashboard asks, a broker tab defers.
 export async function versionApplyUpdate(version:any) {
-  console.log('versionApplyUpdate', version);
   await storage.setItem(READY_KEY, { version });
   return reloadUnlessInUse(version);
 }
@@ -216,9 +212,8 @@ async function checkStore() {
     // Chrome resolves { status }, Firefox [status, details].
     const result:any = await withTimeout(browser.runtime.requestUpdateCheck(), UPDATE_CHECK_TIMEOUT_MS);
     return Array.isArray(result) ? result[0] : result?.status || null;
-  } catch (err:any) {
+  } catch {
     /* unpacked/dev builds and some browsers do not support update checks */
-    console.log('checkStore failed', err?.message || err);
     return null;
   }
 }
@@ -231,7 +226,6 @@ async function storeHasUpdate(version:any) {
     if (Date.now() - cached.checked_at < STORE_RECHECK_MS) return false;
   }
   const status = await checkStore();
-  console.log('storeHasUpdate', version, status);
   await storage.setItem(STORE_KEY, { version, status, checked_at: Date.now() });
   return status === 'update_available';
 }
@@ -253,7 +247,6 @@ function waitForUpdateDownload() {
 // Store pages have no update button, so there is no store fallback: when the store has not delivered the
 // release yet ('pending'), the browser's own auto-update installs it later and onUpdateAvailable takes over.
 export async function versionUpdateNow() {
-  console.log('versionUpdateNow');
   if (await readyVersion()) {
     await versionRestart();
     return 'reloading';
@@ -261,7 +254,6 @@ export async function versionUpdateNow() {
   // The dialog's store probe already started the download; a second check right away comes back 'throttled'.
   const cached:any = await storage.getItem(STORE_KEY);
   const status = cached?.status === 'update_available' ? cached.status : await checkStore();
-  console.log('versionUpdateNow status', status);
   if (status !== 'update_available') return 'pending';
   await waitForUpdateDownload();
   await versionRestart();

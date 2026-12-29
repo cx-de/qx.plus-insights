@@ -8,6 +8,15 @@ const quoteTime = (value:any) => {
   return Number.isFinite(time) ? time : null;
 };
 
+const PRICE_FIELDS = ['bid', 'ask', 'timestamp', 'currency'];
+
+// /products rows can carry empty bid/ask keys: merged on top they blanked the /price quote off-hours.
+export function withProductDetails(priceRow:any, productRow:any) {
+  if (!productRow) return priceRow;
+  const quote = Object.fromEntries(PRICE_FIELDS.filter(field => priceRow?.[field] != null && priceRow[field] !== '').map(field => [field, priceRow[field]]));
+  return { ...priceRow, ...productRow, ...quote };
+}
+
 // Sell the held product at its bid, buy the peer at its ask: the saving is bid - ask per piece.
 // Peers with a different ratio or currency are skipped, their prices are not comparable.
 // Only the per-piece gain is returned: the total follows stocks_owned, which a sync can change.
