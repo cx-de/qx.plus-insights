@@ -189,12 +189,12 @@ const columns = [
     },
   },
   {
-    // Ask × ratio: peers with different ratios compare on one scale; missing either sorts last.
+    // Ask ÷ ratio (price per one underlying): peers with different ratios compare on one scale; missing either sorts last.
     id: 'hom_ask',
     accessorFn: (row:any) => {
       const ask = Number.parseFloat(row.ask);
       const ratio = Number.parseFloat(row.ratio);
-      return ask > 0 && ratio > 0 ? ask * ratio : undefined;
+      return ask > 0 && ratio > 0 ? ask / ratio : undefined;
     },
     sortingFn: priceSort,
     sortUndefined: 'last' as const,
