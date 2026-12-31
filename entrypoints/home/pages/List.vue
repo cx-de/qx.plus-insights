@@ -82,13 +82,6 @@
                 <AccountFilter compact trigger-class="h-9 w-full sm:w-auto"
                   @change="onAccountFilterChange()" />
                 <CombineSwitch :rows="accountViewFilter(mainListData)" @change="onCombineChange()" />
-
-                <!-- Cached rows are already on screen, so say they are about to change. -->
-                <span v-if="isRefreshing && !isLoading" role="status"
-                  class="flex items-center gap-1.5 text-xs text-muted-foreground">
-                  <RefreshCcw class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                  {{ $t('fetching_latest_data') }}
-                </span>
                 </div>
 
                 <div class="flex flex-wrap gap-2 items-center">
@@ -200,6 +193,14 @@
                   </DropdownMenuContent>
                 </DropdownMenu>
 
+                <Button @click="isOpenAlertList=true" variant="outline" 
+                  class="flex items-center">
+                  <AlarmClockPlus />
+                  <span class="sm:whitespace-nowrap">
+                    {{ $t('alerts') }}
+                  </span>
+                </Button>
+
                 <Button @click="reloadPriceData(true)" variant="outline" 
                   class="flex items-center" :disabled="isPriceLoading">
                   <!-- Not disabled while refreshing: a click must reach reloadPriceData to get the "already running" toast. -->
@@ -210,13 +211,17 @@
                   </span>
                 </Button>
 
-                <Button @click="isOpenAlertList=true" variant="outline" 
-                  class="flex items-center">
-                  <AlarmClockPlus />
-                  <span class="sm:whitespace-nowrap">
-                    {{ $t('alerts') }}
-                  </span>
-                </Button>
+                <!-- Cached rows are already on screen, so say they are about to change. -->
+                <span v-if="isSyncing && !isLoading" role="status"
+                  class="flex items-center gap-1.5 text-xs text-muted-foreground">
+                  <RefreshCcw class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                  {{ $t('fetching_latest_data') }}
+                </span>
+                <span v-else-if="listUpdatedAt && mainListData.length" class="text-xs tabular-nums"
+                  :class="apiAuthFailed ? 'text-destructive' : 'text-muted-foreground'">
+                  {{ $t('update_at') }}: {{ formatTimestamp(listUpdatedAt) }}
+                  <template v-if="apiAuthFailed">({{ $t('stale') }})</template>
+                </span>
                 </div>
 
               </div>
@@ -341,6 +346,12 @@
 
                                  <template v-else-if="cell.column.id === 'position_target_percentage'">
                                    {{  formatGermanNumber(getScopedGroupTotals(row.original.id)['position_target_percentage']) }}
+                                 </template>
+                                 <template v-else-if="cell.column.id === 'profit_loss_target'">
+                                   {{  formatGermanNumber(getScopedGroupTotals(row.original.id)['profit_loss_target']) }}
+                                 </template>
+                                 <template v-else-if="cell.column.id === 'profit_loss_target_pa'">
+                                   {{  formatGermanNumber(getScopedGroupTotals(row.original.id)['profit_loss_target_pa']) }}
                                  </template>
                                  <template v-else-if="cell.column.id === 'profit_loss_target_per_day'">
                                    {{  formatGermanNumber(getScopedGroupTotals(row.original.id)['profit_loss_target_per_day']) }}
@@ -647,8 +658,11 @@
                                 </template>
                                 <template v-else-if="item.original.isCombined && ['notes', 'position_target_percentage'].includes(column.id)">&nbsp;</template>
 
-                                <template v-else-if="column.id === 'peer_members' && peerLocked">
-                                  <PeerLockedLink v-if="isDerivativeType(item.original.type)" />
+                                <template v-else-if="column.id === 'peer_members'">
+                                  <PeerLockedLink v-if="peerLocked && isDerivativeType(item.original.type)" />
+                                  <PeerProductsCard v-else-if="!peerLocked && item.original.peer_members"
+                                    :wkn="item.original.wkn" :peer_members="item.original.peer_members"
+                                    :peer_switch="item.original.peer_switch" :stocks_owned="item.original.stocks_owned" />
                                 </template>
 
                                 <!-- v-else-if: a plain v-if restarted the chain, so the select cell also fell through to FlexRender -->
@@ -747,6 +761,14 @@
                                   {{  item.original.cap_disco_os ? (numberToGerman(item.original.cap_disco_os) || '') +' '+ (item.original.currency || '') : ''  }}
                                 </template>
                                 
+                                <template v-else-if="column.id === 'valuation_date'">
+                                  {{ formatDate(item.original.valuation_date) }}
+                                </template>
+
+                                <template v-else-if="column.id === 'implied_volatility'">
+                                  {{ item.original.implied_volatility ? numberToGerman(item.original.implied_volatility, false, 2) : '' }}
+                                </template>
+
                                 <template v-else-if="column.id === 'profit_loss_target'">
                                   {{  item.original.profit_loss_target ? numberToGerman(item.original.profit_loss_target) : ''  }}
                                 </template>
@@ -2091,6 +2113,8 @@ const emptyGroupTotals = () => ({
   position_percentage: 0,
   position_target_percentage: 0,
   future_total_value: 0,
+  profit_loss_target: 0,
+  profit_loss_target_pa: 0,
   profit_loss_target_per_day: 0,
 });
 
@@ -2584,12 +2608,20 @@ onUnmounted(() => {
   priceInterval = null;
 });
 
+// Watched, not read once: the background also refreshes prices while this page is open.
+const listUpdatedAt = ref<any>('');
+const unwatchListUpdatedAt = storage.watch<any>('local:list_updated_at', (value) => {
+  listUpdatedAt.value = value ?? '';
+});
+onUnmounted(unwatchListUpdatedAt);
+
 const startPriceWatch = onPricesDue(() => reloadPriceData());
 
 onMounted( async() => {
   nextTick(observeStickyHeaders);
   await getApiKey();
   await getLatestData();
+  listUpdatedAt.value = await storage.getItem('local:list_updated_at') ?? '';
   await paintFromStorage();
 
   restoreSortState();

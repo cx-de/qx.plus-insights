@@ -110,6 +110,7 @@ export function computeGroupTotals(items:any, totalAll:any) {
   let total_value = 0;
   let position_target_percentage = 0;
   let future_total_value = 0;
+  let profit_loss_target = 0;
   let profit_loss_target_per_day = 0;
 
   for (const item of items) {
@@ -127,12 +128,15 @@ export function computeGroupTotals(items:any, totalAll:any) {
     total_entry_value += parseGermanNumber(item.total_entry_value);
     position_target_percentage += parseGermanNumber(item.position_target_percentage);
     future_total_value += parseGermanNumber(item.future_total_value);
+    profit_loss_target += parseGermanNumber(item.profit_loss_target);
     profit_loss_target_per_day += parseGermanNumber(item.profit_loss_target_per_day);
   }
 
   const profit_loss_percentage = total_entry_value > 0
     ? ((total_value / total_entry_value) - 1) * 100
     : 0;
+
+  const profit_loss_target_pa = total_value > 0 ? (profit_loss_target / total_value) * 100 : 0;
 
   const position_percentage = totalAll > 0
     ? Number(((total_value / totalAll) * 100).toFixed(2))
@@ -146,6 +150,8 @@ export function computeGroupTotals(items:any, totalAll:any) {
     position_percentage,
     position_target_percentage,
     future_total_value,
+    profit_loss_target,
+    profit_loss_target_pa,
     profit_loss_target_per_day,
   };
 }

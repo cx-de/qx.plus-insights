@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { fakeBrowser } from 'wxt/testing/fake-browser';
 import { storage } from '#imports';
-import { evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow, alertSameAccounts } from '@/utils/alert-utils';
+import { computeGroupTotals, evaluateAlerts, runAlertCheck, alertsNewlyPending, alertPriceTick, alertMatchesRow, alertSameAccounts } from '@/utils/alert-utils';
 import { accountCombineRows } from '@/utils/account-utils';
 
 const row = (over: any = {}) => ({
@@ -76,6 +76,25 @@ describe('evaluateAlerts', () => {
     expect(evaluateAlerts([below], [], [])).toEqual([]);
     const listData = [{ id: 'g1', isGroup: true, items: [row({ wkn: 'SOLD00' })] }];
     expect(evaluateAlerts([alert({ type: 'group', type_id: 'g1', field: 'total_value', condition: '<', alert_value: '1' })], [row()], listData)).toEqual([]);
+  });
+});
+
+describe('computeGroupTotals', () => {
+  it('sums the target profit/loss of the members, cash adding nothing', () => {
+    const items = [
+      row({ profit_loss_target: 340.5 }),
+      row({ wkn: 'BBB222', profit_loss_target: -240 }),
+      row({ wkn: 'CCC333', profit_loss_target: undefined }),
+      row({ wkn: '', isin: '', stock_name: 'Cash', type: 'cash', total_entry_value: 500, profit_loss_target: 999 }),
+    ];
+    expect(computeGroupTotals(items, 1000).profit_loss_target).toBeCloseTo(100.5);
+    expect(computeGroupTotals([], 0).profit_loss_target).toBe(0);
+  });
+
+  it('derives the target percentage from the sums and stays 0 without a value', () => {
+    const items = [row({ profit_loss_target: 60 }), row({ wkn: 'BBB222', bid: 28, profit_loss_target: -20 })];
+    expect(computeGroupTotals(items, 1000).profit_loss_target_pa).toBeCloseTo(10);
+    expect(computeGroupTotals([row({ bid: 0, profit_loss_target: 5 })], 0).profit_loss_target_pa).toBe(0);
   });
 });
 
